@@ -88,6 +88,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
     public static final String ACTION_STOP = "com.sparky.island.STOP";
     public static final String ACTION_REFRESH = "com.sparky.island.REFRESH";
     public static final String ACTION_TEST = "com.sparky.island.TEST";
+    public static final String ACTION_CALIBRATE = "com.sparky.island.CALIBRATE";
     private static final String CHANNEL = "sparky_island";
     private static final long SNOOZE_MS = 10 * 60 * 1000L;
     private static final long MORPH_MS = 460L;
@@ -148,6 +149,9 @@ public final class IslandService extends Service implements IslandBus.Listener {
     private SpeechRecognizer recognizer;
     private boolean replyOpen;
     private boolean voiceMode;
+    private boolean calibrateMode;
+    private int calibrateStartX, calibrateStartY;
+    private float calibrateTouchX, calibrateTouchY;
 
     private Notification foregroundNotification;
     private WindowManager.LayoutParams params;
@@ -188,7 +192,10 @@ public final class IslandService extends Service implements IslandBus.Listener {
         IslandBus.setListener(this);
         registerAlerts();
         IslandBus.Item latest = IslandBus.latest();
-        if (latest != null) showItem(latest, false);
+        // Restart/boot: pill only, never resurrect test/alert cards expanded.
+        if (latest != null && !latest.isTest() && latest.kind != Logic.Kind.ALERT) {
+            showItem(latest, false);
+        }
         startBlink();
     }
 
@@ -197,6 +204,9 @@ public final class IslandService extends Service implements IslandBus.Listener {
         if (ACTION_STOP.equals(action) || !prefs.islandEnabled()) {
             stopSelf(); return START_NOT_STICKY;
         }
+        if (ACTION_CALIBRATE.equals(action)) {
+            startCalibration();
+        }
         if (ACTION_REFRESH.equals(action)) {
             applyLayout();
             refreshColours();
@@ -204,9 +214,18 @@ public final class IslandService extends Service implements IslandBus.Listener {
             morphTo(state, false);
         }
         if (ACTION_TEST.equals(action)) {
-            IslandBus.post(new IslandBus.Item("test", getPackageName(), "Sparky Island",
-                    "Bag by the door", "Leave in 5 minutes.",
-                    Logic.Kind.MUSE, null, -1, 0), true);
+            // Single-shot: duplicate test intents while a test card is
+            // active are ignored. Each explicit tap after dismissal gets a
+            // fresh key/post time and shows exactly once.
+            IslandBus.Item active = IslandBus.latest();
+            if (active == null || !active.isTest()) {
+                long now = System.currentTimeMillis();
+                IslandBus.Item test = new IslandBus.Item("test-" + now, getPackageName(),
+                        "Sparky Island", "Bag by the door", "Leave in 5 minutes",
+                        Logic.Kind.MUSE, null, -1, 0);
+                test.postTime = now;
+                IslandBus.post(test, true);
+            }
         }
         return START_STICKY;
     }
@@ -315,7 +334,8 @@ public final class IslandService extends Service implements IslandBus.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         applyLayout();
@@ -345,30 +365,37 @@ public final class IslandService extends Service implements IslandBus.Listener {
         content.setOrientation(LinearLayout.VERTICAL);
         // 16dp sides; top padding clears the punch-hole camera row so the
         // header sits below it, matching the prototype.
-        content.setPadding(dp(16), dp(28), dp(16), dp(14));
+        content.setPadding(dp(20), dp(30), dp(20), dp(20));
         sv.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return sv;
     }
 
     /**
-     * Pill: actual avatar circular left of the camera, content right of it.
-     * A spacer holds the camera zone in the middle of the black pill.
+     * Pill: avatar left, headline immediately beside it, chip/equalizer/dot
+     * far right. No camera spacer: pushing text to the right half clipped
+     * long headlines. The black pill still absorbs the punch-hole visually
+     * because it is centred on it; text ellipsizes inside its own weighted
+     * slot and can never run under the chip or off the edge.
      */
     private void buildPill() {
         pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(6), dp(4), dp(10), dp(4));
+        pill.setPadding(dp(5), dp(4), dp(10), dp(4));
         sparky = new SparkyView(this);
         sparky.setClickable(false);
-        pill.addView(sparky, new LinearLayout.LayoutParams(dp(27), dp(27)));
+        pill.addView(sparky, new LinearLayout.LayoutParams(dp(28), dp(28)));
         cameraSpacer = new View(this);
-        pill.addView(cameraSpacer, new LinearLayout.LayoutParams(dp(24), dp(1)));
+        pill.addView(cameraSpacer, new LinearLayout.LayoutParams(dp(8), dp(1)));
         pillLabel = label(13, TEXT);
         pillLabel.setTypeface(Typeface.DEFAULT_BOLD);
         pillLabel.setSingleLine(true);
         pillLabel.setEllipsize(TextUtils.TruncateAt.END);
+        pillLabel.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        pillLabel.setMinWidth(0);
+        pillLabel.setMinimumWidth(0);
+        pillLabel.setIncludeFontPadding(false);
         pill.addView(pillLabel, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         pillChip = label(11, AMBER);
@@ -444,10 +471,13 @@ public final class IslandService extends Service implements IslandBus.Listener {
         }
     }
 
-    private boolean wideProfile() {
+    private Logic.DisplayBucket displayBucket() {
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        return dm.widthPixels > dm.heightPixels || dm.widthPixels / dm.density > 600;
+        return Logic.displayBucket(Math.round(dm.widthPixels / dm.density),
+                Math.round(dm.heightPixels / dm.density));
     }
+
+    private boolean wideProfile() { return displayBucket().inner(); }
 
     /**
      * Target size for a state: spec size scaled by the user's size setting,
@@ -460,18 +490,39 @@ public final class IslandService extends Service implements IslandBus.Listener {
         float density = dm.density;
         int screenWDp = (int) (dm.widthPixels / density);
         int screenHDp = (int) (dm.heightPixels / density);
-        float scale = prefs.sizePercent(wideProfile()) / 100f;
+        float scale = prefs.sizePercent(displayBucket()) / 100f;
         int specW, specH;
         switch (s) {
-            case IDLE: specW = 118; specH = 36; break;
-            case MUSIC_PILL: specW = 238; specH = 38; break;
-            case EXPANDED: specW = 342; specH = 256; break;
-            case VOICE: specW = 342; specH = 274; break;
-            case MUSIC: specW = 342; specH = 186; break;
-            case TOAST: specW = 214; specH = 40; break;
-            default: specW = 256; specH = 38; break; // reminder pill
+            case IDLE: specW = 118; specH = 38; break;
+            case MUSIC_PILL: specW = 248; specH = 40; break;
+            case EXPANDED: specW = 356; specH = 344; break;
+            case VOICE: specW = 356; specH = 330; break;
+            case MUSIC: specW = 356; specH = 230; break;
+            case TOAST: specW = 214; specH = 42; break;
+            default: specW = 264; specH = 40; break; // reminder pill
         }
         int widthDp = Math.round(specW * scale);
+        if ((s == State.PILL || s == State.MUSIC_PILL) && pillLabel != null
+                && pillLabel.getVisibility() == View.VISIBLE) {
+            // Grow the pill for long headlines (then ellipsize inside the
+            // weighted label slot) instead of clipping at a fixed width.
+            float textDp = pillLabel.getPaint().measureText(
+                    pillLabel.getText() == null ? "" : pillLabel.getText().toString())
+                    / density;
+            int extrasDp = 5 + 28 + 8 + 10; // padding, avatar, gap, right pad
+            if (pillChip != null && pillChip.getVisibility() == View.VISIBLE) {
+                extrasDp += 6 + Math.round(pillChip.getPaint().measureText(
+                        pillChip.getText().toString()) / density) + 14;
+            }
+            if (pillEqualizer != null && pillEqualizer.getVisibility() == View.VISIBLE) {
+                extrasDp += 7 + 26;
+            }
+            if (pillMusicIcon != null && pillMusicIcon.getVisibility() == View.VISIBLE) {
+                extrasDp += 7 + 18;
+            }
+            int wanted = Math.round((extrasDp + textDp) * scale);
+            widthDp = Math.max(widthDp, Math.min(wanted, 332));
+        }
         if (s == State.TOAST && toastBox != null) {
             toastBox.measure(
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
@@ -479,7 +530,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
             widthDp = Math.max(widthDp,
                     Math.round(toastBox.getMeasuredWidth() / density));
         }
-        widthDp = Math.max(96, Math.min(widthDp, screenWDp - 16));
+        widthDp = Math.max(96, Math.min(widthDp, screenWDp - 20));
         int widthPx = dp(widthDp);
         // Measure real content at this width (large text, long headlines).
         LinearLayout content = contentFor(s);
@@ -498,7 +549,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
 
     private float targetRadius(State s, int heightPx) {
         if (s == State.EXPANDED || s == State.VOICE || s == State.MUSIC) {
-            return Math.min(dp(30), heightPx / 2f);
+            return Math.min(dp(36), heightPx / 2f);
         }
         return heightPx / 2f;
     }
@@ -597,34 +648,31 @@ public final class IslandService extends Service implements IslandBus.Listener {
         syncAmbientAnimations();
     }
 
-    /** Camera zone spacer: content starts right of the punch-hole. */
+    /** Fixed small gap only. Text starts beside the avatar, never pushed
+     *  into the right half where it was cut off. */
     private void updatePillSpacer(int islandWidthPx) {
         if (cameraSpacer == null) return;
-        int spacer;
-        if (wrapCamera()) {
-            int avatarEnd = dp(6) + dp(27);
-            spacer = Math.max(dp(10), islandWidthPx / 2 - avatarEnd + dp(8));
-        } else {
-            spacer = dp(8);
-        }
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) cameraSpacer.getLayoutParams();
-        if (lp.width != spacer) {
-            lp.width = spacer;
+        if (lp.width != dp(8)) {
+            lp.width = dp(8);
             cameraSpacer.setLayoutParams(lp);
         }
     }
 
     private void applyLayout() {
         if (params == null) return;
-        boolean wide = wideProfile();
-        params.x = dp(prefs.offsetX(wide));
-        // Wrap off: island sits below the camera/status row instead of
-        // absorbing the cutout, and headers no longer need camera clearance.
-        params.y = dp(prefs.offsetY(wide)) + (wrapCamera() ? 0 : dp(40));
-        int topPad = wrapCamera() ? dp(28) : dp(16);
+        Logic.DisplayBucket bucket = displayBucket();
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int screenWDp = Math.round(dm.widthPixels / dm.density);
+        // Centre can reach a punch-hole near the edge; pill may extend
+        // off-screen (FLAG_LAYOUT_NO_LIMITS), centre stays tappable.
+        params.x = dp(Logic.clampOffsetX(prefs.offsetX(bucket), screenWDp));
+        params.y = dp(Logic.clampOffsetY(prefs.offsetY(bucket)))
+                + (wrapCamera() ? 0 : dp(40));
+        int topPad = wrapCamera() ? dp(30) : dp(20);
         for (LinearLayout c : new LinearLayout[]{expandedContent, musicContent, voiceContent}) {
             if (c != null && c.getPaddingTop() != topPad) {
-                c.setPadding(dp(16), topPad, dp(16), dp(14));
+                c.setPadding(dp(20), topPad, dp(20), dp(20));
             }
         }
         if (root != null && root.getParent() != null) wm.updateViewLayout(root, params);
@@ -710,6 +758,95 @@ public final class IslandService extends Service implements IslandBus.Listener {
         if (isExpandedState() && !replyOpen) scheduleAutoCollapse();
     }
 
+
+    // ---- Drag-to-position calibration (per display bucket) ----
+
+    private void startCalibration() {
+        calibrateMode = true;
+        cancelAutoCollapse();
+        expandedContent.removeAllViews();
+        LinearLayout header = row(0);
+        SparkyView avatar = new SparkyView(this);
+        avatar.setColour(accent());
+        avatar.setClickable(false);
+        header.addView(avatar, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        TextView title = label(17, TEXT);
+        title.setTypeface(medium());
+        title.setText("Position · " + displayBucket().label);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tLp.leftMargin = dp(12);
+        header.addView(title, tLp);
+        expandedContent.addView(header);
+        TextView body = label(15, TEXT_GREY);
+        body.setLineSpacing(0, 1.3f);
+        body.setText("Drag this card so the pill centre sits on the camera hole, "
+                + "then tap Save. Front and inner screens are saved separately.");
+        LinearLayout.LayoutParams bLp = matchWrapLp();
+        bLp.topMargin = dp(14);
+        expandedContent.addView(body, bLp);
+        LinearLayout buttons = row(dp(16));
+        TextView save = primaryButton("Save", R.drawable.ic_check);
+        save.setOnClickListener(v -> finishCalibration(true));
+        TextView reset = darkButton("Reset", 0);
+        reset.setOnClickListener(v -> {
+            prefs.resetLayout(displayBucket());
+            applyLayout();
+            finishCalibration(false);
+        });
+        TextView cancel = darkButton("Cancel", 0);
+        cancel.setOnClickListener(v -> finishCalibration(false));
+        buttons.addView(save, weightedH(1f, 0, 52));
+        buttons.addView(reset, weightedH(1f, dp(10), 52));
+        buttons.addView(cancel, weightedH(1f, dp(10), 52));
+        expandedContent.addView(buttons);
+        morphTo(State.EXPANDED, true);
+    }
+
+    private void finishCalibration(boolean save) {
+        if (save) {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            int screenWDp = Math.round(dm.widthPixels / dm.density);
+            int xDp = Logic.clampOffsetX(Math.round(params.x / dm.density), screenWDp);
+            int yDp = Logic.clampOffsetY(Math.round(params.y / dm.density)
+                    - (wrapCamera() ? 0 : 40));
+            Logic.DisplayBucket bucket = displayBucket();
+            prefs.setLayout(bucket, xDp, yDp, prefs.sizePercent(bucket));
+            Toast.makeText(this, "Saved for " + bucket.label, Toast.LENGTH_SHORT).show();
+        }
+        calibrateMode = false;
+        applyLayout();
+        morphTo(pillStateFor(current), true);
+        updatePill();
+    }
+
+    private boolean handleCalibrateTouch(MotionEvent event) {
+        if (!calibrateMode) return false;
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                calibrateStartX = params.x;
+                calibrateStartY = params.y;
+                calibrateTouchX = event.getRawX();
+                calibrateTouchY = event.getRawY();
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                int screenWDp = Math.round(dm.widthPixels / dm.density);
+                int xDp = Logic.clampOffsetX(Math.round(
+                        (calibrateStartX + event.getRawX() - calibrateTouchX) / dm.density),
+                        screenWDp);
+                int yDp = Logic.clampOffsetY(Math.round(
+                        (calibrateStartY + event.getRawY() - calibrateTouchY) / dm.density)
+                        - (wrapCamera() ? 0 : 40));
+                params.x = dp(xDp);
+                params.y = dp(yDp) + (wrapCamera() ? 0 : dp(40));
+                if (root.getParent() != null) wm.updateViewLayout(root, params);
+                return true;
+            default:
+                return true;
+        }
+    }
+
     // ---- Gestures (tap / long-press / double-tap / swipe preserved) ----
 
     private void attachGestures() {
@@ -746,6 +883,11 @@ public final class IslandService extends Service implements IslandBus.Listener {
                     }
                 });
         View.OnTouchListener touch = (v, event) -> {
+            if (calibrateMode && v != pill) {
+                // Drag from card background; buttons still receive clicks
+                // because they are child views with their own listeners.
+                if (handleCalibrateTouch(event)) return true;
+            }
             if (event.getAction() == MotionEvent.ACTION_DOWN) noteInteraction();
             return detector.onTouchEvent(event);
         };
@@ -759,6 +901,9 @@ public final class IslandService extends Service implements IslandBus.Listener {
     }
 
     private void expandCurrent() {
+        if (current != null && IslandBus.isSuppressed(current)) {
+            current = IslandBus.latest();
+        }
         if (current == null) {
             // Idle tap: show a quiet hint toast, stay honest and small.
             showToast("No new notifications", R.drawable.ic_check, State.IDLE);
@@ -778,6 +923,9 @@ public final class IslandService extends Service implements IslandBus.Listener {
         if (replyOpen) closeReply();
         cancelAutoCollapse();
         if (excludedMode) { finishExcluded(); return; }
+        if (current != null && IslandBus.isSuppressed(current)) {
+            current = IslandBus.latest();
+        }
         // If a newer item arrived while expanded, pill shows that one.
         IslandBus.Item latest = IslandBus.latest();
         if (latest != null && (current == null || !latest.key.equals(current.key))
@@ -800,11 +948,37 @@ public final class IslandService extends Service implements IslandBus.Listener {
         if (current == null) { collapse(); return; }
         final IslandBus.Item item = current;
         if (snoozeReturn != null) handler.removeCallbacks(snoozeReturn);
+        if (item.isTest()) {
+            // Test card is single-shot: snooze dismisses it for good.
+            IslandBus.dismiss(item);
+            current = IslandBus.latest();
+            showToast("Snoozed", R.drawable.ic_clock, pillStateFor(current));
+            updatePill();
+            return;
+        }
+        IslandBus.snooze(item, System.currentTimeMillis() + SNOOZE_MS);
+        current = IslandBus.latest();
         snoozeReturn = () -> {
-            if (IslandBus.byKey(item.key) != null) showItem(item, true);
+            IslandBus.clearSnooze(item.key);
+            IslandBus.Item back = IslandBus.byKey(item.key);
+            if (back != null && !IslandBus.isSuppressed(back)) showItem(back, true);
         };
         handler.postDelayed(snoozeReturn, SNOOZE_MS);
         showToast("Snoozed 10m", R.drawable.ic_clock, pillStateFor(current));
+        updatePill();
+    }
+
+    /** X on a test card dismisses it; X on a real card collapses to pill. */
+    private void closeExpanded(IslandBus.Item item) {
+        if (item != null && item.isTest()) {
+            if (snoozeReturn != null) handler.removeCallbacks(snoozeReturn);
+            IslandBus.dismiss(item);
+            current = IslandBus.latest();
+            morphTo(pillStateFor(current), true);
+            updatePill();
+        } else {
+            collapse();
+        }
     }
 
     private void showToast(String text, int iconRes, State returnState) {
@@ -818,7 +992,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
             if (state != State.TOAST) return;
             if (current != null && current.kind == Logic.Kind.ALERT
                     && returnState == State.IDLE) {
-                IslandBus.removeQuiet(current.key);
+                IslandBus.dismiss(current);
                 current = IslandBus.latest();
                 morphTo(pillStateFor(current), true);
             } else if (current == null
@@ -892,6 +1066,18 @@ public final class IslandService extends Service implements IslandBus.Listener {
         return "";
     }
 
+    /** Header chip under the source line: "● in 5m" / "● 14:30", or "". */
+    private String headerTimeChip(IslandBus.Item item) {
+        String t = timeText(item);
+        Matcher m = LEAVE_IN.matcher(t);
+        if (m.find()) return "\u25CF in " + m.group(1) + unitShort(m.group(2));
+        m = IN_TIME.matcher(t);
+        if (m.find()) return "\u25CF in " + m.group(1) + unitShort(m.group(2));
+        m = AT_TIME.matcher(t);
+        if (m.find()) return "\u25CF " + m.group(1);
+        return "";
+    }
+
     /** Pill-sized chip: "5m" / "14:30", or "". */
     private String shortTimeChip(IslandBus.Item item) {
         String t = timeText(item);
@@ -918,42 +1104,69 @@ public final class IslandService extends Service implements IslandBus.Listener {
 
     private void buildExpanded(IslandBus.Item item) {
         expandedContent.removeAllViews();
-        String timeChip = longTimeChip(item);
-        // Header: avatar + source (· kind when time chip is shown, so the
-        // kind never duplicates the chip), amber/kind chip, collapse.
+        String timeChip = headerTimeChip(item);
+        String source = sourceLabel(item);
+        String kind = kindLabel(item);
+
+        // Header matching Mark's example: large circular emblem left, two
+        // lines beside it (source, amber time pill below), Open pill and
+        // circular X on the right. No chevron, no top-right amber chip.
         LinearLayout header = row(0);
         SparkyView avatar = new SparkyView(this);
         avatar.setColour(accent());
         avatar.setClickable(false);
-        header.addView(avatar, new LinearLayout.LayoutParams(dp(24), dp(24)));
-        expSource = label(14, TEXT_GREY);
+        header.addView(avatar, new LinearLayout.LayoutParams(dp(56), dp(56)));
+
+        LinearLayout headerText = new LinearLayout(this);
+        headerText.setOrientation(LinearLayout.VERTICAL);
+        headerText.setGravity(Gravity.CENTER_VERTICAL);
+        expSource = label(16, 0xFFD7DEE8);
         expSource.setTypeface(medium());
         expSource.setSingleLine(true);
         expSource.setEllipsize(TextUtils.TruncateAt.END);
-        String source = sourceLabel(item);
-        String kind = kindLabel(item);
-        expSource.setText(!timeChip.isEmpty() && !kind.equalsIgnoreCase(source)
-                ? source + " · " + kind : source);
-        LinearLayout.LayoutParams srcLp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        srcLp.leftMargin = dp(8);
-        header.addView(expSource, srcLp);
-        expChip = label(12, timeChip.isEmpty() ? TEXT_GREY : AMBER);
+        expSource.setIncludeFontPadding(false);
+        expSource.setText(source + " \u00B7 " + kind);
+        headerText.addView(expSource);
+        expChip = label(13, timeChip.isEmpty() ? TEXT_GREY : AMBER);
         expChip.setTypeface(medium());
         expChip.setIncludeFontPadding(false);
         expChip.setSingleLine(true);
         expChip.setText(timeChip.isEmpty() ? kind : timeChip);
-        expChip.setPadding(dp(9), dp(4), dp(9), dp(4));
+        expChip.setPadding(dp(10), dp(4), dp(10), dp(4));
         expChip.setBackground(timeChip.isEmpty()
                 ? chipBg(DARK_PILL, GLASS_BORDER)
-                : chipBg(0x1FF59E0B, 0x59F59E0B));
-        header.addView(expChip, wrapLp());
-        ImageView collapseBtn = circleIcon(R.drawable.ic_chevron_up, "Collapse");
-        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(dp(28), dp(28));
-        colLp.leftMargin = dp(8);
-        collapseBtn.setOnClickListener(v -> collapse());
-        header.addView(collapseBtn, colLp);
-        // Quiet exclude route also on long-press of the header source.
+                : chipBg(0x33F59E0B, 0x33F59E0B));
+        LinearLayout.LayoutParams chipLp = wrapLp();
+        chipLp.topMargin = dp(6);
+        headerText.addView(expChip, chipLp);
+        LinearLayout.LayoutParams htLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        htLp.leftMargin = dp(14);
+        header.addView(headerText, htLp);
+
+        TextView open = darkButton("Open", 0);
+        open.setTextSize(15);
+        open.setMinHeight(dp(44));
+        open.setMinimumHeight(dp(44));
+        open.setPadding(dp(18), dp(8), dp(14), dp(8));
+        open.setCompoundDrawablesWithIntrinsicBounds(0, 0, R.drawable.ic_open, 0);
+        open.setCompoundDrawablePadding(dp(6));
+        open.setCompoundDrawableTintList(
+                android.content.res.ColorStateList.valueOf(TEXT));
+        open.setContentDescription(item.kind == Logic.Kind.MUSE ? "Open Muse" : "Open");
+        open.setOnClickListener(v -> openItem(item));
+        LinearLayout.LayoutParams openLp = wrapLp();
+        openLp.leftMargin = dp(10);
+        header.addView(open, openLp);
+
+        ImageView closeBtn = circleIcon(R.drawable.ic_close, "Close");
+        closeBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        closeLp.leftMargin = dp(10);
+        closeBtn.setOnClickListener(v -> closeExpanded(item));
+        header.addView(closeBtn, closeLp);
+
+        // Quiet exclude route: long-press header/avatar/source.
         if (!getPackageName().equals(item.pkg)) {
             expSource.setOnLongClickListener(v -> { excludeCurrent(item); return true; });
             avatar.setOnLongClickListener(v -> { excludeCurrent(item); return true; });
@@ -962,28 +1175,28 @@ public final class IslandService extends Service implements IslandBus.Listener {
         }
         expandedContent.addView(header);
 
-        expHeadline = label(20, TEXT);
-        expHeadline.setTypeface(medium());
-        expHeadline.setLetterSpacing(-0.01f);
+        expHeadline = label(26, TEXT);
+        expHeadline.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        expHeadline.setLetterSpacing(-0.02f);
         expHeadline.setIncludeFontPadding(false);
-        expHeadline.setLineSpacing(0, 1.05f);
+        expHeadline.setLineSpacing(0, 1.08f);
         expHeadline.setText(item.headline);
         LinearLayout.LayoutParams headLp = matchWrapLp();
-        headLp.topMargin = dp(18);
+        headLp.topMargin = dp(24);
         expandedContent.addView(expHeadline, headLp);
-        expBody = label(14, TEXT_GREY);
+        expBody = label(16, TEXT_GREY);
         expBody.setIncludeFontPadding(false);
-        expBody.setLineSpacing(0, 1.25f);
+        expBody.setLineSpacing(0, 1.3f);
         expBody.setText(item.body);
         expBody.setVisibility(item.body.isEmpty() ? View.GONE : View.VISIBLE);
         LinearLayout.LayoutParams bodyLp = matchWrapLp();
-        bodyLp.topMargin = dp(4);
+        bodyLp.topMargin = dp(6);
         expandedContent.addView(expBody, bodyLp);
 
         expProgress = progressBar();
         LinearLayout.LayoutParams progLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
-        progLp.topMargin = dp(12);
+        progLp.topMargin = dp(14);
         expandedContent.addView(expProgress, progLp);
         updateProgress(expProgress, item);
 
@@ -992,84 +1205,83 @@ public final class IslandService extends Service implements IslandBus.Listener {
         LinearLayout actionRow = sourceActionRow(item, null);
         if (actionRow != null) expandedContent.addView(actionRow);
 
-        // One primary emerald Done, Snooze secondary, Open icon button.
-        LinearLayout mainRow = row(dp(16));
+        // Done and Snooze equal width, tall pills. Open lives in the header.
+        LinearLayout mainRow = row(dp(22));
         TextView done = primaryButton("Done", R.drawable.ic_check);
+        done.setTextSize(16);
         done.setOnClickListener(v -> {
+            if (snoozeReturn != null) handler.removeCallbacks(snoozeReturn);
+            IslandBus.dismiss(item);
             IslandNotificationListener.dismiss(item.key);
-            if (current != null && current.key.equals(item.key)) current = null;
-            IslandBus.Item next = IslandBus.latest();
-            if (next != null && !next.key.equals(item.key)) current = next;
+            current = IslandBus.latest();
             morphTo(pillStateFor(current), true);
             updatePill();
         });
-        TextView snooze = darkButton("Snooze 10m", 0);
+        TextView snooze = darkButton("Snooze", R.drawable.ic_clock);
+        snooze.setTextSize(16);
         snooze.setOnClickListener(v -> snooze());
-        ImageView open = circleIcon(R.drawable.ic_open,
-                item.kind == Logic.Kind.MUSE ? "Open Muse" : "Open");
-        open.setOnClickListener(v -> openItem(item));
-        mainRow.addView(done, weighted(1.55f, 0));
-        mainRow.addView(snooze, weighted(1.05f, dp(8)));
-        LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(dp(46), dp(46));
-        openLp.leftMargin = dp(8);
-        mainRow.addView(open, openLp);
+        snooze.setContentDescription("Snooze 10 minutes");
+        mainRow.addView(done, weightedH(1f, 0, 56));
+        mainRow.addView(snooze, weightedH(1f, dp(12), 56));
         expandedContent.addView(mainRow);
 
-        // Integrated reply dock: mic circle, prompt, keyboard icon.
         expandedContent.addView(replyDock(item));
-
-        // Exclude stays off the popup surface: long-press header, or Apps settings.
     }
 
     private LinearLayout replyDock(IslandBus.Item item) {
         LinearLayout dock = new LinearLayout(this);
         dock.setOrientation(LinearLayout.HORIZONTAL);
         dock.setGravity(Gravity.CENTER_VERTICAL);
-        dock.setPadding(dp(6), dp(6), dp(10), dp(6));
+        dock.setPadding(dp(18), dp(8), dp(8), dp(8));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(DOCK);
+        bg.setColor(0xFF151515);
         bg.setCornerRadius(dp(999));
-        bg.setStroke(Math.max(1, dp(1) / 2), 0x0FFFFFFF);
+        bg.setStroke(Math.max(1, dp(1) / 2), 0x14FFFFFF);
         dock.setBackground(bg);
         LinearLayout.LayoutParams dockLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-        dockLp.topMargin = dp(10);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
+        dockLp.topMargin = dp(14);
         dock.setLayoutParams(dockLp);
-        // Emerald-ring mic circle.
-        ImageView mic = new ImageView(this);
-        mic.setImageResource(R.drawable.ic_mic);
-        mic.setColorFilter(accent());
-        mic.setPadding(dp(8), dp(8), dp(8), dp(8));
-        GradientDrawable micBg = new GradientDrawable();
-        micBg.setShape(GradientDrawable.OVAL);
-        micBg.setColor(0x1422D38B);
-        micBg.setStroke(Math.max(1, dp(1)), Color.argb(190, Color.red(accent()), Color.green(accent()), Color.blue(accent())));
-        mic.setBackground(micBg);
-        mic.setClickable(true);
-        mic.setFocusable(true);
-        mic.setContentDescription("Reply by voice");
-        mic.setOnClickListener(v -> openReply(Logic.GestureAction.VOICE));
-        dock.addView(mic, new LinearLayout.LayoutParams(dp(32), dp(32)));
-        TextView prompt = label(14, TEXT_GREY);
-        prompt.setText(item.kind == Logic.Kind.MUSE ? "Reply to Sparky..." : "Reply...");
+
+        ImageView keyboard = new ImageView(this);
+        keyboard.setImageResource(R.drawable.ic_keyboard);
+        keyboard.setColorFilter(TEXT_GREY);
+        keyboard.setPadding(dp(4), dp(4), dp(4), dp(4));
+        keyboard.setClickable(true);
+        keyboard.setFocusable(true);
+        keyboard.setContentDescription("Type a reply");
+        keyboard.setOnClickListener(v -> openReply(Logic.GestureAction.KEYBOARD));
+        dock.addView(keyboard, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+        TextView prompt = label(16, TEXT_GREY);
+        prompt.setText(item.kind == Logic.Kind.MUSE ? "Reply to Muse..." : "Reply...");
         prompt.setSingleLine(true);
         prompt.setEllipsize(TextUtils.TruncateAt.END);
+        prompt.setIncludeFontPadding(false);
         prompt.setClickable(true);
         prompt.setContentDescription("Type a reply");
         prompt.setOnClickListener(v -> openReply(Logic.GestureAction.KEYBOARD));
         LinearLayout.LayoutParams promptLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        promptLp.leftMargin = dp(10);
+        promptLp.leftMargin = dp(12);
         dock.addView(prompt, promptLp);
-        ImageView keyboard = new ImageView(this);
-        keyboard.setImageResource(R.drawable.ic_keyboard);
-        keyboard.setColorFilter(TEXT_GREY);
-        keyboard.setPadding(dp(7), dp(7), dp(7), dp(7));
-        keyboard.setClickable(true);
-        keyboard.setFocusable(true);
-        keyboard.setContentDescription("Type a reply");
-        keyboard.setOnClickListener(v -> openReply(Logic.GestureAction.KEYBOARD));
-        dock.addView(keyboard, new LinearLayout.LayoutParams(dp(32), dp(32)));
+
+        ImageView mic = new ImageView(this);
+        mic.setImageResource(R.drawable.ic_mic);
+        mic.setColorFilter(accent());
+        mic.setPadding(dp(13), dp(13), dp(13), dp(13));
+        GradientDrawable micBg = new GradientDrawable();
+        micBg.setShape(GradientDrawable.OVAL);
+        micBg.setColor(0xFF101A15);
+        micBg.setStroke(Math.max(1, dp(1)), Color.argb(220,
+                Color.red(accent()), Color.green(accent()), Color.blue(accent())));
+        mic.setBackground(micBg);
+        mic.setElevation(dp(4));
+        mic.setClickable(true);
+        mic.setFocusable(true);
+        mic.setContentDescription("Reply by voice");
+        mic.setOnClickListener(v -> openReply(Logic.GestureAction.VOICE));
+        dock.addView(mic, new LinearLayout.LayoutParams(dp(48), dp(48)));
         return dock;
     }
 
@@ -1118,8 +1330,8 @@ public final class IslandService extends Service implements IslandBus.Listener {
         SparkyView avatar = new SparkyView(this);
         avatar.setColour(accent());
         avatar.setClickable(false);
-        header.addView(avatar, new LinearLayout.LayoutParams(dp(24), dp(24)));
-        TextView source = label(14, TEXT_GREY);
+        header.addView(avatar, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        TextView source = label(15, TEXT_GREY);
         source.setTypeface(medium());
         source.setText("Excluded · " + item.appLabel);
         source.setSingleLine(true);
@@ -1128,11 +1340,12 @@ public final class IslandService extends Service implements IslandBus.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         srcLp.leftMargin = dp(8);
         header.addView(source, srcLp);
-        ImageView collapseBtn = circleIcon(R.drawable.ic_chevron_up, "Collapse");
+        ImageView collapseBtn = circleIcon(R.drawable.ic_close, "Close");
+        collapseBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
         collapseBtn.setOnClickListener(v -> collapse());
-        header.addView(collapseBtn, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        header.addView(collapseBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
         expandedContent.addView(header);
-        TextView headline = label(20, TEXT);
+        TextView headline = label(24, TEXT);
         headline.setTypeface(medium());
         headline.setIncludeFontPadding(false);
         headline.setText("Excluded " + item.appLabel);
@@ -1152,6 +1365,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
         undo.setOnClickListener(v -> {
             prefs.setExcluded(item.pkg, false);
             excludedMode = false;
+            IslandBus.allowRepost(item);
             IslandBus.post(item, true);
         });
         TextView done = darkButton("Done", 0);
@@ -1221,16 +1435,16 @@ public final class IslandService extends Service implements IslandBus.Listener {
             avatar.setClickable(false);
             tile.addView(avatar, matchParent());
         }
-        header.addView(tile, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        header.addView(tile, new LinearLayout.LayoutParams(dp(56), dp(56)));
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setGravity(Gravity.CENTER_VERTICAL);
-        musicTitle = label(16, TEXT);
+        musicTitle = label(17, TEXT);
         musicTitle.setTypeface(Typeface.DEFAULT_BOLD);
         musicTitle.setSingleLine(true);
         musicTitle.setEllipsize(TextUtils.TruncateAt.END);
         musicTitle.setText(item.headline);
-        musicArtist = label(13, TEXT_GREY);
+        musicArtist = label(14, TEXT_GREY);
         musicArtist.setSingleLine(true);
         musicArtist.setEllipsize(TextUtils.TruncateAt.END);
         musicArtist.setText(item.body.isEmpty() ? sourceLabel(item) : item.body);
@@ -1240,9 +1454,10 @@ public final class IslandService extends Service implements IslandBus.Listener {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         titlesLp.leftMargin = dp(12);
         header.addView(titles, titlesLp);
-        ImageView collapseBtn = circleIcon(R.drawable.ic_chevron_up, "Collapse");
+        ImageView collapseBtn = circleIcon(R.drawable.ic_close, "Close");
+        collapseBtn.setPadding(dp(12), dp(12), dp(12), dp(12));
         collapseBtn.setOnClickListener(v -> collapse());
-        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(dp(44), dp(44));
         colLp.leftMargin = dp(8);
         header.addView(collapseBtn, colLp);
         musicContent.addView(header);
@@ -1372,25 +1587,26 @@ public final class IslandService extends Service implements IslandBus.Listener {
         voiceScroll = scrollWrap();
         voiceContent = (LinearLayout) voiceScroll.getChildAt(0);
         LinearLayout header = row(0);
-        replyContext = label(14, TEXT_GREY);
+        replyContext = label(16, TEXT_GREY);
         replyContext.setIncludeFontPadding(false);
         replyContext.setMaxLines(2);
         replyContext.setEllipsize(TextUtils.TruncateAt.END);
         header.addView(replyContext, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         ImageView close = circleIcon(R.drawable.ic_close, "Close reply");
+        close.setPadding(dp(12), dp(12), dp(12), dp(12));
         close.setOnClickListener(v -> closeReply());
-        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(44), dp(44));
         closeLp.leftMargin = dp(10);
         header.addView(close, closeLp);
         voiceContent.addView(header);
 
-        LinearLayout waveRow = row(dp(24));
+        LinearLayout waveRow = row(dp(28));
         waveform = new WaveformView(this);
         waveform.setBars(7);
         waveform.setColour(accent());
-        waveRow.addView(waveform, new LinearLayout.LayoutParams(dp(76), dp(36)));
-        replyState = label(14, accent());
+        waveRow.addView(waveform, new LinearLayout.LayoutParams(dp(92), dp(44)));
+        replyState = label(16, accent());
         replyState.setTypeface(medium());
         replyState.setIncludeFontPadding(false);
         replyState.setSingleLine(true);
@@ -1399,10 +1615,10 @@ public final class IslandService extends Service implements IslandBus.Listener {
         waveRow.addView(replyState, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView respeak = darkButton("Re-speak", 0);
-        respeak.setTextSize(13);
-        respeak.setMinHeight(dp(34));
-        respeak.setMinimumHeight(dp(34));
-        respeak.setPadding(dp(12), dp(5), dp(12), dp(5));
+        respeak.setTextSize(14);
+        respeak.setMinHeight(dp(40));
+        respeak.setMinimumHeight(dp(40));
+        respeak.setPadding(dp(14), dp(6), dp(14), dp(6));
         respeak.setOnClickListener(v -> startVoiceInOverlay());
         LinearLayout.LayoutParams rsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1415,7 +1631,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
         replyInput.setHint("Your reply will appear here");
         replyInput.setTextColor(TEXT);
         replyInput.setHintTextColor(TEXT_DIM);
-        replyInput.setTextSize(15);
+        replyInput.setTextSize(16);
         replyInput.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         replyInput.setIncludeFontPadding(false);
         replyInput.setMinLines(1);
@@ -1423,14 +1639,14 @@ public final class IslandService extends Service implements IslandBus.Listener {
         replyInput.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable inputBg = new GradientDrawable();
         inputBg.setColor(DOCK);
-        inputBg.setCornerRadius(dp(18));
+        inputBg.setCornerRadius(dp(22));
         inputBg.setStroke(Math.max(1, dp(1) / 2), GLASS_BORDER);
         replyInput.setBackground(inputBg);
-        replyInput.setPadding(dp(16), dp(12), dp(16), dp(12));
+        replyInput.setPadding(dp(18), dp(14), dp(18), dp(14));
         LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ip.topMargin = dp(20);
-        ip.height = dp(56);
+        ip.topMargin = dp(22);
+        ip.height = dp(64);
         voiceContent.addView(replyInput, ip);
 
         replyStatus = label(12, TEXT_DIM);
@@ -1440,7 +1656,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
         voiceContent.addView(replyStatus, stLp);
 
         // Edit Text / Voice toggle left, one primary right (wider, wraps).
-        LinearLayout buttons = row(dp(16));
+        LinearLayout buttons = row(dp(18));
         replyEditButton = darkButton("Edit Text", 0);
         replyEditButton.setOnClickListener(v -> {
             if (voiceMode) switchToTyping();
@@ -1448,8 +1664,14 @@ public final class IslandService extends Service implements IslandBus.Listener {
         });
         replySendButton = primaryButton("Open Muse to send", R.drawable.ic_open);
         replySendButton.setOnClickListener(v -> sendFromPanel());
-        replyEditButton.setPadding(dp(18), dp(8), dp(18), dp(8));
-        replySendButton.setPadding(dp(18), dp(8), dp(18), dp(8));
+        replyEditButton.setTextSize(15);
+        replySendButton.setTextSize(15);
+        replyEditButton.setMinHeight(dp(52));
+        replyEditButton.setMinimumHeight(dp(52));
+        replySendButton.setMinHeight(dp(52));
+        replySendButton.setMinimumHeight(dp(52));
+        replyEditButton.setPadding(dp(20), dp(8), dp(20), dp(8));
+        replySendButton.setPadding(dp(20), dp(8), dp(20), dp(8));
         buttons.addView(replyEditButton, wrapLp());
         View spacer = new View(this);
         buttons.addView(spacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
@@ -1830,6 +2052,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
     }
 
     private void showItem(IslandBus.Item item, boolean expand) {
+        if (item == null || IslandBus.isSuppressed(item)) return;
         boolean sameItem = current != null && current.key.equals(item.key);
         // Live updates (timer/music/download/navigation) refresh in place.
         if (sameItem && !expand && (item.kind == Logic.Kind.TIMER
@@ -1946,8 +2169,12 @@ public final class IslandService extends Service implements IslandBus.Listener {
     }
 
     private void alert(String title) {
-        IslandBus.post(new IslandBus.Item("alert-" + title, getPackageName(),
-                "Sparky Island", title, "", Logic.Kind.ALERT, null, -1, 0), false);
+        long now = System.currentTimeMillis();
+        IslandBus.Item alert = new IslandBus.Item("alert-" + title + "-" + now,
+                getPackageName(), "Sparky Island", title, "", Logic.Kind.ALERT,
+                null, -1, 0);
+        alert.postTime = now;
+        IslandBus.post(alert, false);
     }
 
     private void startBlink() {
@@ -2017,7 +2244,11 @@ public final class IslandService extends Service implements IslandBus.Listener {
     }
 
     private LinearLayout.LayoutParams weighted(float weight, int leftMarginPx) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(46), weight);
+        return weightedH(weight, leftMarginPx, 46);
+    }
+
+    private LinearLayout.LayoutParams weightedH(float weight, int leftMarginPx, int heightDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(heightDp), weight);
         lp.leftMargin = leftMarginPx;
         return lp;
     }
@@ -2088,7 +2319,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
         TextView b = new TextView(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setTextSize(14);
+        b.setTextSize(15);
         b.setTypeface(medium());
         b.setLetterSpacing(0f);
         b.setMaxLines(2);

@@ -27,8 +27,9 @@ The images below are labelled mock renders of the current interface, not device 
 
 ## What it does
 
-- Shows a pure black morphing pill around the camera: circular Sparky avatar left of the cutout, live text right of it, amber time chip for reminders, equalizer for music and a breathing dot when idle.
-- Expanded reminder keeps one primary emerald Done action, with Snooze, Open and an integrated reply dock.
+- Shows a pure black morphing pill around the camera: circular Sparky avatar left, headline immediately beside it (long titles ellipsize inside the pill, never clipped by the chip), amber time chip on the right, equalizer for music and a breathing dot when idle.
+- Expanded reminder matches the flagship example: large circular emblem, source and amber time pill, Open and close buttons in the header, equal-width Done and Snooze pills, and a reply dock with keyboard icon left and microphone right.
+- The same notification never pops up repeatedly: identical re-posts are de-duplicated by key, post time and content, dismissed and snoozed cards stay hidden, and the test reminder is single-shot.
 - Voice reply shows a seven-bar waveform, Listening state, Re-speak, transcript card and Edit Text.
 - Companion app has a master toggle, progressive permission setup that collapses when complete, privacy chips and Quick Customization toggles for camera wrapping, music visualizer and auto-collapse.
 - Expands into a popup card for reminders and notifications.
@@ -53,9 +54,10 @@ The images below are labelled mock renders of the current interface, not device 
    - microphone permission, only if you want voice reply.
 4. Turn on the master toggle in the hero card. Setup shows how many of the four permissions are ready and collapses when all are active.
 5. Leave the app. The pill should remain around the camera area.
-6. Tap the pill to expand the current card. Tap the collapse button or pill again to shrink it.
-7. Use the reply dock on the card: microphone for voice, **Reply to Sparky...** or the keyboard icon for typing. Gestures below also work.
+6. Tap the pill to expand the current card. Tap the close button or pill again to shrink it. Done dismisses the card for good; Snooze hides it for 10 minutes.
+7. Use the reply dock on the card: **Reply to Muse...** or the keyboard icon for typing, microphone on the right for voice. Gestures below also work.
 8. If an app is too noisy, long-press the popup header, or open settings and use the Apps list.
+9. Position: settings saves front screen and inner screen positions separately (portrait and landscape too). Use the wider left/right slider, or tap **Drag pill to position**, drag the card so the pill centre sits on the camera hole, then Save. Reset clears that screen only.
 
 ### Gestures
 
@@ -96,7 +98,7 @@ Open settings and scroll to **Apps**:
 - use **Show all** or **Reset** to clear exclusions;
 - use presets to exclude system or status notifications, exclude music, or allow only messages and reminders.
 
-You can also exclude the current app directly from the popup footer. An Undo option appears immediately.
+You can also exclude the current app by long-pressing the popup header. An Undo option appears immediately.
 
 Excluded apps do not produce a pill, popup or quick reply. They still appear in the debug view with an excluded decision, which helps confirm the rule worked.
 

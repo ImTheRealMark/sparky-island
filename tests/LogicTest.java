@@ -119,6 +119,49 @@ public final class LogicTest {
                 false, false, true), "only messages keeps timer");
         check(Logic.ignoreReason(false, false, false, true, false, false, false, "transport", true)
                 == Logic.IgnoreReason.PRESET, "preset ignored");
+
+        // De-dupe / dismiss / snooze gate: same card must not pop up repeatedly.
+        Logic.ItemGate gate = new Logic.ItemGate();
+        check(gate.decide("k1", 1000, "Bag|Leave", true, 1000) == Logic.GateDecision.EXPAND,
+                "gate first post expands");
+        check(gate.decide("k1", 1000, "Bag|Leave", true, 2000) == Logic.GateDecision.UPDATE_ONLY,
+                "gate identical repost does not re-expand");
+        check(gate.decide("k1", 1000, "Bag|Leave", false, 3000) == Logic.GateDecision.UPDATE_ONLY,
+                "gate active replay update only");
+        check(gate.decide("k1", 2000, "Bag|Leave", true, 4000) == Logic.GateDecision.EXPAND,
+                "gate new post time expands");
+        check(gate.decide("k1", 2000, "Bag|Leave now", true, 5000) == Logic.GateDecision.EXPAND,
+                "gate changed content expands");
+        gate.markDismissed("k1", 2000);
+        check(gate.decide("k1", 2000, "Bag|Leave now", true, 6000) == Logic.GateDecision.SUPPRESS,
+                "gate dismissed suppressed");
+        check(gate.isSuppressed("k1", 2000, 6000), "gate dismissed isSuppressed");
+        check(gate.decide("k1", 3000, "Bag|Again", true, 7000) == Logic.GateDecision.EXPAND,
+                "gate newer post after dismiss expands");
+        gate.markSnoozed("k2", 10000);
+        check(gate.decide("k2", 1000, "Hi", true, 9000) == Logic.GateDecision.SUPPRESS,
+                "gate snoozed suppressed");
+        check(gate.decide("k2", 1000, "Hi", true, 10001) == Logic.GateDecision.UPDATE_ONLY,
+                "gate snooze expiry alone does not expand duplicate");
+        gate.clearSnooze("k2");
+        check(!gate.isSuppressed("k2", 1000, 9000), "gate clear snooze");
+        gate.removed("k1");
+        check(gate.decide("k1", 2000, "Bag|Leave now", true, 8000) == Logic.GateDecision.EXPAND,
+                "gate removed then repost expands");
+        check(Logic.isTestKey("test") && Logic.isTestKey("test-123") && !Logic.isTestKey("k1"),
+                "test key detection");
+
+        // Per-display position calibration.
+        check(Logic.displayBucket(360, 820) == Logic.DisplayBucket.COVER_PORTRAIT, "bucket cover portrait");
+        check(Logic.displayBucket(820, 360) == Logic.DisplayBucket.COVER_LANDSCAPE, "bucket cover landscape");
+        check(Logic.displayBucket(720, 900) == Logic.DisplayBucket.INNER_PORTRAIT, "bucket inner portrait");
+        check(Logic.displayBucket(900, 720) == Logic.DisplayBucket.INNER_LANDSCAPE, "bucket inner landscape");
+        check(Logic.clampOffsetX(260, 360) == 156, "clamp x cover reaches near edge");
+        check(Logic.clampOffsetX(-260, 360) == -156, "clamp x cover left");
+        check(Logic.clampOffsetX(80, 360) == 80, "clamp x inside unchanged");
+        check(Logic.clampOffsetX(260, 900) == 260, "clamp x inner range");
+        check(Logic.clampOffsetY(-5) == 0 && Logic.clampOffsetY(999) == 240, "clamp y range");
+        check(Logic.clampSizePercent(10) == 70 && Logic.clampSizePercent(999) == 140, "clamp size");
         System.out.println("LogicTest: " + passed + " passed");
     }
 }

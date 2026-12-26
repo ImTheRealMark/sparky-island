@@ -86,6 +86,7 @@ public final class IslandNotificationListener extends NotificationListenerServic
         int progressMax = ex.getInt(Notification.EXTRA_PROGRESS_MAX, 0);
         IslandBus.Item item = new IslandBus.Item(sbn.getKey(), sbn.getPackageName(),
                 app, content, kind, sbn, progress, progressMax);
+        item.postTime = sbn.getPostTime();
         item.groupKey = sbn.getGroupKey() == null ? "" : sbn.getGroupKey();
         item.groupSummary = summary;
         IslandBus.post(item, expand && shouldExpand(sbn, kind));

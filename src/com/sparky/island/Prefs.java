@@ -70,14 +70,53 @@ public final class Prefs {
     /** Delay before auto-collapse, or 0 when the user turned it off. */
     public long autoCollapseMs() { return autoCollapse() ? AUTO_COLLAPSE_MS : 0L; }
 
-    // Separate layout profiles: narrow (cover screen / portrait) and wide (open / landscape).
-    public int offsetX(boolean wide) { return sp.getInt(wide ? "x_wide" : "x_narrow", 0); }
-    public int offsetY(boolean wide) { return sp.getInt(wide ? "y_wide" : "y_narrow", 8); }
-    public int sizePercent(boolean wide) { return sp.getInt(wide ? "size_wide" : "size_narrow", 100); }
-    public void setLayout(boolean wide, int x, int y, int size) {
-        sp.edit().putInt(wide ? "x_wide" : "x_narrow", x)
-                .putInt(wide ? "y_wide" : "y_narrow", y)
-                .putInt(wide ? "size_wide" : "size_narrow", size).apply();
+    // Separate saved position per display: front/cover and inner, each
+    // portrait and landscape. Legacy narrow/wide values migrate once.
+    public int offsetX(Logic.DisplayBucket b) {
+        return sp.getInt("x_" + b.key, legacyX(b));
+    }
+    public int offsetY(Logic.DisplayBucket b) {
+        return sp.getInt("y_" + b.key, legacyY(b));
+    }
+    public int sizePercent(Logic.DisplayBucket b) {
+        return sp.getInt("size_" + b.key, legacySize(b));
+    }
+    public void setLayout(Logic.DisplayBucket b, int x, int y, int size) {
+        sp.edit().putInt("x_" + b.key, x)
+                .putInt("y_" + b.key, y)
+                .putInt("size_" + b.key, size).apply();
+    }
+    public void resetLayout(Logic.DisplayBucket b) {
+        sp.edit().remove("x_" + b.key).remove("y_" + b.key)
+                .remove("size_" + b.key).apply();
+    }
+    private int legacyX(Logic.DisplayBucket b) {
+        if (b == Logic.DisplayBucket.COVER_PORTRAIT) return sp.getInt("x_narrow", 0);
+        if (b == Logic.DisplayBucket.INNER_LANDSCAPE) return sp.getInt("x_wide", 0);
+        return 0;
+    }
+    private int legacyY(Logic.DisplayBucket b) {
+        if (b == Logic.DisplayBucket.COVER_PORTRAIT) return sp.getInt("y_narrow", 8);
+        if (b == Logic.DisplayBucket.INNER_LANDSCAPE) return sp.getInt("y_wide", 8);
+        return 8;
+    }
+    private int legacySize(Logic.DisplayBucket b) {
+        if (b == Logic.DisplayBucket.COVER_PORTRAIT) return sp.getInt("size_narrow", 100);
+        if (b == Logic.DisplayBucket.INNER_LANDSCAPE) return sp.getInt("size_wide", 100);
+        return 100;
+    }
+    // Back-compat helpers for any remaining wide/narrow callers.
+    public int offsetX(boolean wide) {
+        return offsetX(wide ? Logic.DisplayBucket.INNER_LANDSCAPE
+                : Logic.DisplayBucket.COVER_PORTRAIT);
+    }
+    public int offsetY(boolean wide) {
+        return offsetY(wide ? Logic.DisplayBucket.INNER_LANDSCAPE
+                : Logic.DisplayBucket.COVER_PORTRAIT);
+    }
+    public int sizePercent(boolean wide) {
+        return sizePercent(wide ? Logic.DisplayBucket.INNER_LANDSCAPE
+                : Logic.DisplayBucket.COVER_PORTRAIT);
     }
 
     public String notes() { return sp.getString("notes", ""); }

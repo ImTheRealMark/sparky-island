@@ -77,6 +77,7 @@ public final class MainActivity extends Activity {
     private TextView appsCountLine;
     private String lastSignature = "";
     private boolean setupExpanded;
+    private Logic.DisplayBucket editBucket;
     private boolean whyExpanded;
     private int pendingScrollY = -1;
 
@@ -670,32 +671,98 @@ public final class MainActivity extends Activity {
 
     // ------------------------------------------------- existing settings below
 
+    private Logic.DisplayBucket currentBucket() {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        return Logic.displayBucket(Math.round(dm.widthPixels / dm.density),
+                Math.round(dm.heightPixels / dm.density));
+    }
+
     private void buildPositionSize() {
         content.addView(sectionHeading("Position and size", null, false));
         LinearLayout card = card();
-        boolean wide = wideProfile();
-        TextView note = body("Narrow profile (cover screen / portrait) and wide profile "
-                + "(open / landscape) are saved separately. Sliders edit the "
-                + (wide ? "wide" : "narrow") + " profile, matching this window.");
-        note.setPadding(0, 0, 0, dp(4));
+        Logic.DisplayBucket current = currentBucket();
+        if (editBucket == null) editBucket = current;
+        TextView note = body("Front screen and inner screen positions are saved "
+                + "separately, portrait and landscape too. You are on: "
+                + current.label + ". Editing: " + editBucket.label + ".");
+        note.setPadding(0, 0, 0, dp(8));
         card.addView(note);
-        SeekBar x = slider(card, "Left / right", prefs.offsetX(wide) + 120, 240,
-                p -> String.valueOf(p - 120));
-        SeekBar y = slider(card, "Down from top", prefs.offsetY(wide), 160,
-                p -> String.valueOf(p));
-        SeekBar size = slider(card, "Size", prefs.sizePercent(wide) - 70, 70,
+        // Bucket selector: Front / Inner, portrait / landscape.
+        Logic.DisplayBucket[] buckets = Logic.DisplayBucket.values();
+        for (int rowStart = 0; rowStart < buckets.length; rowStart += 2) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int i = rowStart; i < Math.min(rowStart + 2, buckets.length); i++) {
+                final Logic.DisplayBucket b = buckets[i];
+                Button btn = quietPill(b.label.replace(" screen", ""), 0, v -> {
+                    editBucket = b;
+                    rebuildPreserving();
+                });
+                if (b == editBucket) {
+                    btn.setBackground(rounded(EMERALD, 999, EMERALD, 1));
+                    btn.setTextColor(ON_EMERALD);
+                }
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (i > rowStart) lp.leftMargin = dp(8);
+                lp.bottomMargin = dp(8);
+                btn.setLayoutParams(lp);
+                row.addView(btn);
+            }
+            card.addView(row);
+        }
+        final Logic.DisplayBucket bucket = editBucket;
+        SeekBar x = slider(card, "Left / right", prefs.offsetX(bucket) + Logic.OFFSET_X_RANGE,
+                Logic.OFFSET_X_RANGE * 2, p -> String.valueOf(p - Logic.OFFSET_X_RANGE));
+        SeekBar y = slider(card, "Down from top", prefs.offsetY(bucket),
+                Logic.OFFSET_Y_MAX, p -> String.valueOf(p));
+        SeekBar size = slider(card, "Size", prefs.sizePercent(bucket) - 70, 70,
                 p -> (p + 70) + "%");
-        Button apply = quietPill("Apply layout", 0, v -> {
-            prefs.setLayout(wide, x.getProgress() - 120, y.getProgress(),
-                    size.getProgress() + 70);
-            refreshIfRunning();
-            toast("Layout saved for " + (wide ? "wide" : "narrow") + " profile");
-        });
-        LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        applyLp.topMargin = dp(12);
-        apply.setLayoutParams(applyLp);
-        card.addView(apply);
+        actionsLp.topMargin = dp(12);
+        actions.setLayoutParams(actionsLp);
+        Button apply = quietPill("Apply", 0, v -> {
+            prefs.setLayout(bucket, x.getProgress() - Logic.OFFSET_X_RANGE,
+                    y.getProgress(), size.getProgress() + 70);
+            refreshIfRunning();
+            toast("Saved for " + bucket.label);
+        });
+        Button drag = quietPill("Drag pill to position", 0, v -> {
+            if (!isRunning()) {
+                toast("Turn Sparky Island on first");
+                return;
+            }
+            if (bucket != currentBucket()) {
+                toast("Open on " + bucket.label + " to drag there");
+                return;
+            }
+            startIsland(IslandService.ACTION_CALIBRATE);
+            toast("Drag the card to the camera hole, then Save");
+        });
+        Button reset = quietPill("Reset", 0, v -> {
+            prefs.resetLayout(bucket);
+            refreshIfRunning();
+            rebuildPreserving();
+            toast("Reset " + bucket.label);
+        });
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        apply.setLayoutParams(aLp);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.6f);
+        dLp.leftMargin = dp(8);
+        drag.setLayoutParams(dLp);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rLp.leftMargin = dp(8);
+        reset.setLayoutParams(rLp);
+        actions.addView(apply);
+        actions.addView(drag);
+        actions.addView(reset);
+        card.addView(actions);
         content.addView(card);
     }
 
@@ -1131,10 +1198,7 @@ public final class MainActivity extends Activity {
         if (isRunning()) startIsland(IslandService.ACTION_REFRESH);
     }
 
-    private boolean wideProfile() {
-        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        return dm.widthPixels > dm.heightPixels || dm.widthPixels / dm.density > 600;
-    }
+    private boolean wideProfile() { return currentBucket().inner(); }
 
     private int widthDp() {
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();

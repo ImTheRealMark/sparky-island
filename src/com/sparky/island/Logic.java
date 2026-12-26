@@ -5,7 +5,9 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.Locale;
 
@@ -296,6 +298,135 @@ public final class Logic {
             case OPEN_CLAUDE_TO_SEND: return "Open Muse to send";
             default: return "Copy and open Muse";
         }
+    }
+
+
+    // ---- De-dupe / dismiss / snooze gate (pure, unit tested) ----
+
+    public enum GateDecision { EXPAND, UPDATE_ONLY, SUPPRESS }
+
+    /**
+     * Stops the same notification popping up repeatedly. A notification is
+     * identified by key + post time + content signature. The first post may
+     * expand; identical re-posts (listener reconnect, active-notification
+     * replay, app updating the same notification) are update-only and must
+     * never re-expand a collapsed, dismissed or snoozed card. A genuinely
+     * new post time or changed content may expand again, unless dismissed
+     * or snoozed. Test cards are single-shot: once dismissed/snoozed they
+     * stay gone until the user explicitly taps Test again with a new key.
+     */
+    public static final class ItemGate {
+        private final Map<String, String> seenSignature = new HashMap<>();
+        private final Map<String, Long> dismissedPostTime = new HashMap<>();
+        private final Map<String, Long> snoozedUntil = new HashMap<>();
+
+        public synchronized GateDecision decide(String key, long postTime,
+                String signature, boolean expandRequested, long nowMs) {
+            if (key == null || key.isEmpty()) return GateDecision.SUPPRESS;
+            Long dismissed = dismissedPostTime.get(key);
+            if (dismissed != null && postTime <= dismissed) return GateDecision.SUPPRESS;
+            Long until = snoozedUntil.get(key);
+            if (until != null && nowMs < until) {
+                seenSignature.put(key, signatureOf(postTime, signature));
+                return GateDecision.SUPPRESS;
+            }
+            String sig = signatureOf(postTime, signature);
+            boolean duplicate = sig.equals(seenSignature.get(key));
+            seenSignature.put(key, sig);
+            if (!expandRequested) return GateDecision.UPDATE_ONLY;
+            return duplicate ? GateDecision.UPDATE_ONLY : GateDecision.EXPAND;
+        }
+
+        public synchronized void markDismissed(String key, long postTime) {
+            if (key == null) return;
+            dismissedPostTime.put(key, Math.max(postTime,
+                    dismissedPostTime.getOrDefault(key, 0L)));
+            snoozedUntil.remove(key);
+        }
+
+        public synchronized void markSnoozed(String key, long untilMs) {
+            if (key != null) snoozedUntil.put(key, untilMs);
+        }
+
+        public synchronized void clearSnooze(String key) {
+            if (key != null) snoozedUntil.remove(key);
+        }
+
+        public synchronized boolean isSuppressed(String key, long postTime, long nowMs) {
+            if (key == null) return true;
+            Long dismissed = dismissedPostTime.get(key);
+            if (dismissed != null && postTime <= dismissed) return true;
+            Long until = snoozedUntil.get(key);
+            return until != null && nowMs < until;
+        }
+
+        /** Forget seen/snooze only; dismissal survives notification removal
+         *  so cancelling a notification cannot resurrect the same post. */
+        public synchronized void forgetSeen(String key) {
+            if (key == null) return;
+            seenSignature.remove(key);
+            snoozedUntil.remove(key);
+        }
+
+        /** External removal: a future re-post of the same key may show again. */
+        public synchronized void removed(String key) {
+            if (key == null) return;
+            seenSignature.remove(key);
+            dismissedPostTime.remove(key);
+            snoozedUntil.remove(key);
+        }
+
+        private static String signatureOf(long postTime, String signature) {
+            return postTime + "|" + (signature == null ? "" : signature);
+        }
+    }
+
+    public static boolean isTestKey(String key) {
+        return key != null && (key.equals("test") || key.startsWith("test-"));
+    }
+
+
+    // ---- Per-display position calibration (pure, unit tested) ----
+
+    public enum DisplayBucket {
+        COVER_PORTRAIT("cover_portrait", "Front screen · portrait"),
+        COVER_LANDSCAPE("cover_landscape", "Front screen · landscape"),
+        INNER_PORTRAIT("inner_portrait", "Inner screen · portrait"),
+        INNER_LANDSCAPE("inner_landscape", "Inner screen · landscape");
+        public final String key; public final String label;
+        DisplayBucket(String key, String label) { this.key = key; this.label = label; }
+        public boolean inner() { return this == INNER_PORTRAIT || this == INNER_LANDSCAPE; }
+    }
+
+    /** Fold cover vs inner by smallest width; orientation by aspect. */
+    public static DisplayBucket displayBucket(int widthDp, int heightDp) {
+        boolean inner = Math.min(widthDp, heightDp) >= 600;
+        boolean landscape = widthDp > heightDp;
+        if (inner) return landscape ? DisplayBucket.INNER_LANDSCAPE
+                : DisplayBucket.INNER_PORTRAIT;
+        return landscape ? DisplayBucket.COVER_LANDSCAPE
+                : DisplayBucket.COVER_PORTRAIT;
+    }
+
+    public static final int OFFSET_X_RANGE = 260;
+    public static final int OFFSET_Y_MAX = 240;
+
+    /**
+     * Clamp horizontal centre offset so the pill centre can reach a
+     * punch-hole near either edge, even if the pill extends off-screen.
+     * Only tappability is preserved: centre stays 24dp inside the screen.
+     */
+    public static int clampOffsetX(int offsetDp, int screenWidthDp) {
+        int max = Math.max(0, screenWidthDp / 2 - 24);
+        return Math.max(-max, Math.min(max, offsetDp));
+    }
+
+    public static int clampOffsetY(int offsetDp) {
+        return Math.max(0, Math.min(OFFSET_Y_MAX, offsetDp));
+    }
+
+    public static int clampSizePercent(int size) {
+        return Math.max(70, Math.min(140, size));
     }
 
     private static boolean containsAny(String s, String... needles) {

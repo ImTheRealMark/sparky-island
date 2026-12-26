@@ -34,6 +34,11 @@ public final class IslandBus {
         public final boolean detailKnown;
         public String groupKey = "";
         public boolean groupSummary;
+        public long postTime;
+        public String signature() {
+            return headline + "|" + body + "|" + progress + "/" + progressMax;
+        }
+        public boolean isTest() { return Logic.isTestKey(key); }
         public Item(String key, String pkg, String appLabel, String title, String text,
                     Logic.Kind kind, StatusBarNotification sbn, int progress, int progressMax) {
             this.key = key; this.pkg = pkg; this.appLabel = appLabel;
@@ -54,6 +59,7 @@ public final class IslandBus {
     }
 
     private static final ArrayDeque<Item> ITEMS = new ArrayDeque<>();
+    private static final Logic.ItemGate GATE = new Logic.ItemGate();
     private static Listener listener;
     private static volatile String lastDebug = "";
     private static volatile boolean lastDebugExternal;
@@ -61,15 +67,54 @@ public final class IslandBus {
     public static synchronized void setListener(Listener l) { listener = l; }
 
     public static synchronized void post(Item item, boolean expand) {
+        Logic.GateDecision decision = GATE.decide(item.key, item.postTime,
+                item.signature(), expand, System.currentTimeMillis());
+        if (decision == Logic.GateDecision.SUPPRESS
+                && GATE.isSuppressed(item.key, item.postTime, System.currentTimeMillis())
+                && !isSnoozed(item.key)) {
+            // Dismissed: do not store, do not notify, never resurrect.
+            ITEMS.removeIf(i -> i.key.equals(item.key));
+            return;
+        }
         ITEMS.removeIf(i -> i.key.equals(item.key));
         ITEMS.addFirst(item);
         while (ITEMS.size() > 20) ITEMS.removeLast();
+        if (decision == Logic.GateDecision.SUPPRESS) return; // snoozed: stored, silent
         Listener l = listener;
-        if (l != null) l.onItem(item, expand);
+        if (l != null) l.onItem(item, decision == Logic.GateDecision.EXPAND);
+    }
+
+    private static synchronized boolean isSnoozed(String key) {
+        Item i = byKey(key);
+        return i != null && GATE.isSuppressed(key, i.postTime, System.currentTimeMillis());
+    }
+
+    /** Done/X on a test card, Done on a real card: gone and stays gone. */
+    public static synchronized void dismiss(Item item) {
+        if (item == null) return;
+        GATE.markDismissed(item.key, item.postTime);
+        ITEMS.removeIf(i -> i.key.equals(item.key));
+    }
+
+    public static synchronized void snooze(Item item, long untilMs) {
+        if (item != null) GATE.markSnoozed(item.key, untilMs);
+    }
+
+    public static synchronized void clearSnooze(String key) { GATE.clearSnooze(key); }
+
+    /** Explicit user undo (exclude Undo): allow this item to expand once more. */
+    public static synchronized void allowRepost(Item item) {
+        if (item != null) GATE.forgetSeen(item.key);
+    }
+
+    public static synchronized boolean isSuppressed(Item item) {
+        return item != null && GATE.isSuppressed(item.key, item.postTime,
+                System.currentTimeMillis());
     }
 
     public static synchronized void removed(String key) {
         ITEMS.removeIf(i -> i.key.equals(key));
+        GATE.forgetSeen(key);
         Listener l = listener;
         if (l != null) l.onRemoved(key);
     }
@@ -78,14 +123,26 @@ public final class IslandBus {
     public static synchronized void removeQuiet(String key) {
         ITEMS.removeIf(i -> i.key.equals(key));
     }
-    public static synchronized Item latest() { return ITEMS.peekFirst(); }
+
+    /** Latest showable item: never dismissed, snoozed or a stale test card. */
+    public static synchronized Item latest() {
+        long now = System.currentTimeMillis();
+        for (Item i : ITEMS) {
+            if (!GATE.isSuppressed(i.key, i.postTime, now)) return i;
+        }
+        return null;
+    }
     public static synchronized Item byKey(String key) {
         if (key == null) return null;
         for (Item i : ITEMS) if (i.key.equals(key)) return i;
         return null;
     }
     public static synchronized List<Item> snapshot() { return new ArrayList<>(ITEMS); }
-    public static synchronized void clear() { ITEMS.clear(); }
+    public static synchronized void clear() {
+        // Service stop/boot must not resurrect a test card.
+        for (Item i : ITEMS) if (i.isTest()) GATE.markDismissed(i.key, i.postTime);
+        ITEMS.clear();
+    }
 
     /** Remove a kept group summary once a real child notification arrives. */
     public static synchronized void removeGroupSummaries(String groupKey) {
