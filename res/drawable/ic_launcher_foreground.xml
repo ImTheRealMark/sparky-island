@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Actual Sparky avatar head, inset for adaptive-icon safe zone. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:left="10dp" android:top="6dp" android:right="10dp" android:bottom="14dp">
+        <bitmap android:src="@drawable/sparky_avatar_head" android:gravity="center" />
+    </item>
+</layer-list>

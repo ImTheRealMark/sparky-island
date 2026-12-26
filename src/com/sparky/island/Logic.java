@@ -1,0 +1,306 @@
+package com.sparky.island;
+
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.Locale;
+
+/** Pure logic: colour rotation, gesture mapping, notification classification. Unit tested. */
+public final class Logic {
+    private Logic() {}
+
+    public static final String[] COLOUR_NAMES = {
+        "Electric blue", "Emerald", "Crimson", "Burnt orange", "Purple", "Teal", "Gold"
+    };
+    public static final int[] COLOURS = {
+        0xFF2563EB, 0xFF10B981, 0xFFDC2626, 0xFFEA580C, 0xFF7C3AED, 0xFF0D9488, 0xFFD97706
+    };
+    // Emerald week began Monday 21 Dec 2026; rotation advances each Monday.
+    private static final LocalDate EMERALD_MONDAY = LocalDate.of(2026, 12, 21);
+
+    public static int colourIndexForDate(LocalDate date) {
+        LocalDate monday = date.with(DayOfWeek.MONDAY);
+        long weeks = ChronoUnit.WEEKS.between(EMERALD_MONDAY, monday);
+        return (int) Math.floorMod(1 + weeks, COLOUR_NAMES.length);
+    }
+
+    public enum GestureAction { VOICE, KEYBOARD }
+
+    /** Remap rule: long-press and double-tap always hold opposite actions. */
+    public static GestureAction other(GestureAction a) {
+        return a == GestureAction.VOICE ? GestureAction.KEYBOARD : GestureAction.VOICE;
+    }
+
+    public enum Kind {
+        CALL("Call", "☎"), TIMER("Timer", "◷"), MUSIC("Music", "♪"),
+        NAVIGATION("Navigation", "➤"), DOWNLOAD("Download", "⬇"),
+        DELIVERY("Delivery", "▣"), RIDE("Ride", "●"), SCORE("Score", "★"),
+        WORKOUT("Workout", "♥"), MESSAGE("Message", "✉"),
+        MUSE("Muse", "⚡"), ALERT("Alert", "!"), GENERAL("Notification", "●");
+        public final String label; public final String glyph;
+        Kind(String label, String glyph) { this.label = label; this.glyph = glyph; }
+    }
+
+    public static Kind classify(String pkg, String category, String title, String text) {
+        String p = lower(pkg), c = lower(category), t = lower(title) + " " + lower(text);
+        if (p.equals("com.facebook.aura") || p.contains("muse")) return Kind.MUSE;
+        if (c.equals("call") || t.contains("incoming call") || t.contains("ongoing call")) return Kind.CALL;
+        if (c.equals("alarm") || t.contains("timer") || t.contains("stopwatch")) return Kind.TIMER;
+        if (c.equals("transport") || p.contains("music") || p.contains("spotify")
+                || p.contains("youtube.music")) return Kind.MUSIC;
+        if (c.equals("navigation") || p.contains("maps") || t.contains("turn left")
+                || t.contains("turn right") || t.contains("head north") || t.contains("head south")) return Kind.NAVIGATION;
+        if (c.equals("progress") || t.contains("downloading") || t.contains("uploading")) return Kind.DOWNLOAD;
+        if (containsAny(t, "out for delivery", "delivered", "parcel", "your order", "arriving today")) return Kind.DELIVERY;
+        if (containsAny(p, "uber", "lyft", "bolt") || containsAny(t, "driver is", "your ride", "pickup")) return Kind.RIDE;
+        if (c.equals("workout") || containsAny(p, "fit", "strava", "garmin", "health")
+                || containsAny(t, "workout", "pace", "heart rate")) return Kind.WORKOUT;
+        if (containsAny(t, "full time", "half time", "goal!", "kick-off", "kick off")) return Kind.SCORE;
+        if (c.equals("msg") || c.equals("message")) return Kind.MESSAGE;
+        return Kind.GENERAL;
+    }
+
+    // ---- Notification content extraction (pure, unit tested) ----
+
+    /** What the card/quick-reply should show first. */
+    public static final class Content {
+        public final String headline;   // sender / reminder / message, never just the app name if avoidable
+        public final String body;       // message/reminder text, may be empty
+        public final String context;    // conversation/app context line, may be empty
+        public final boolean detailKnown;
+        public Content(String headline, String body, String context, boolean detailKnown) {
+            this.headline = headline; this.body = body; this.context = context;
+            this.detailKnown = detailKnown;
+        }
+    }
+
+    /** All text-bearing fields recovered from a notification and its public version. */
+    public static final class Raw {
+        public String appLabel = "", title = "", titleBig = "", bigText = "", text = "";
+        public String subText = "", summaryText = "", infoText = "", conversationTitle = "";
+        public String lastSender = "", lastMessage = "", textLines = "", ticker = "";
+        public String publicTitle = "", publicTitleBig = "", publicBigText = "", publicText = "";
+        public String publicSubText = "", publicSummaryText = "", publicInfoText = "";
+        public String publicConversationTitle = "", publicSender = "", publicMessage = "";
+        public String publicTextLines = "", publicTicker = "";
+        public final List<String> customTitles = new ArrayList<>();
+        public final List<String> customTexts = new ArrayList<>();
+        public final List<String> actionTitles = new ArrayList<>();
+    }
+
+    public static Content extractContent(String appLabel, String title, String bigText,
+            String text, String subText, String summaryText, String conversationTitle,
+            String lastSender, String lastMessage, String textLines) {
+        Raw r = new Raw();
+        r.appLabel = appLabel; r.title = title; r.bigText = bigText; r.text = text;
+        r.subText = subText; r.summaryText = summaryText;
+        r.conversationTitle = conversationTitle; r.lastSender = lastSender;
+        r.lastMessage = lastMessage; r.textLines = textLines;
+        return extractContent(r);
+    }
+
+    /**
+     * Priority: MessagingStyle sender+message, conversation title, title/body,
+     * public-version equivalents, then text-like custom extras. Generic app
+     * names and message counts never beat real text in another field.
+     */
+    public static Content extractContent(Raw r) {
+        if (r == null) r = new Raw();
+        String app = clean(r.appLabel);
+        String sender = firstUseful(app, r.lastSender, r.publicSender);
+        String message = firstUseful(app, r.lastMessage, r.publicMessage);
+        String convo = firstUseful(app, r.conversationTitle, r.publicConversationTitle);
+        String title = firstUseful(app, r.title, r.publicTitle);
+        String titleBig = firstUseful(app, r.titleBig, r.publicTitleBig);
+        List<String> bodyCandidates = new ArrayList<>();
+        addAll(bodyCandidates, r.bigText, r.publicBigText, r.text, r.publicText,
+                r.infoText, r.publicInfoText, r.textLines, r.publicTextLines,
+                r.summaryText, r.publicSummaryText, r.subText, r.publicSubText);
+        bodyCandidates.addAll(r.customTexts);
+        addAll(bodyCandidates, r.ticker, r.publicTicker);
+        String body = firstUseful(app, bodyCandidates.toArray(new String[0]));
+
+        if (!sender.isEmpty() && !message.isEmpty()) {
+            String ctx = !convo.isEmpty() && !convo.equalsIgnoreCase(sender) ? convo : app;
+            return new Content(sender, message, ctx, true);
+        }
+        if (!message.isEmpty() && title.isEmpty() && convo.isEmpty()) {
+            return new Content(message, "", app, true);
+        }
+        if (!convo.isEmpty() && !body.isEmpty() && !body.equalsIgnoreCase(convo)) {
+            return new Content(convo, body, app, true);
+        }
+        if (!title.isEmpty()) {
+            if (body.equalsIgnoreCase(title)) body = firstUseful(app, titleBig);
+            if (body.equalsIgnoreCase(title)) body = "";
+            return new Content(title, body, app, true);
+        }
+        if (!convo.isEmpty()) return new Content(convo, body, app, true);
+        if (!titleBig.isEmpty()) {
+            if (body.equalsIgnoreCase(titleBig)) body = "";
+            return new Content(titleBig, body, app, true);
+        }
+        for (String customTitle : r.customTitles) {
+            String ct = clean(customTitle);
+            if (!ct.isEmpty() && !isGeneric(ct, app)) {
+                if (body.equalsIgnoreCase(ct)) body = "";
+                return new Content(ct, body, app, true);
+            }
+        }
+        if (!body.isEmpty()) return new Content(body, "", app, true);
+        if (!message.isEmpty()) return new Content(message, "", app, true);
+        String name = app.isEmpty() ? "Notification" : app;
+        return new Content(name + " notification",
+                "No message text was included in the notification.", app, false);
+    }
+
+    /** Decision for notifications that should not become a card. */
+    public enum IgnoreReason { NONE, OWN_PACKAGE, GROUP_SUMMARY_WITH_CHILD,
+        GENERIC_ONGOING_SERVICE, MUTED, EXCLUDED, PRESET }
+
+    public static IgnoreReason ignoreReason(boolean ownPackage, boolean muted,
+            boolean groupSummary, boolean hasGroupChild, boolean ongoing,
+            String category, boolean detailKnown) {
+        return ignoreReason(ownPackage, muted, false, false, groupSummary,
+                hasGroupChild, ongoing, category, detailKnown);
+    }
+
+    public static IgnoreReason ignoreReason(boolean ownPackage, boolean muted,
+            boolean excluded, boolean presetBlocked,
+            boolean groupSummary, boolean hasGroupChild, boolean ongoing,
+            String category, boolean detailKnown) {
+        if (ownPackage) return IgnoreReason.OWN_PACKAGE;
+        if (excluded) return IgnoreReason.EXCLUDED;
+        if (presetBlocked) return IgnoreReason.PRESET;
+        if (muted) return IgnoreReason.MUTED;
+        if (groupSummary && hasGroupChild) return IgnoreReason.GROUP_SUMMARY_WITH_CHILD;
+        String c = lower(category);
+        if (ongoing && !detailKnown && (c.equals("service") || c.equals("status")
+                || c.equals("progress") || c.equals("system"))) {
+            return IgnoreReason.GENERIC_ONGOING_SERVICE;
+        }
+        return IgnoreReason.NONE;
+    }
+
+    // ---- Easy app exclusion (pure, unit tested) ----
+
+    /** Toggle one package in the excluded set; returns a new set (undo = toggle again). */
+    public static Set<String> toggleExcluded(Set<String> excluded, String pkg) {
+        Set<String> out = new LinkedHashSet<>();
+        if (excluded != null) for (String p : excluded) out.add(lower(p));
+        String key = lower(pkg);
+        if (!key.isEmpty()) {
+            if (out.contains(key)) out.remove(key); else out.add(key);
+        }
+        return out;
+    }
+
+    public static boolean isExcluded(Set<String> excluded, String pkg) {
+        return excluded != null && pkg != null && excluded.contains(lower(pkg));
+    }
+
+    public static boolean isSystemPackage(String pkg) {
+        String p = lower(pkg);
+        return p.equals("android") || p.startsWith("com.android.")
+                || p.startsWith("com.samsung.") || p.startsWith("com.sec.")
+                || p.equals("com.google.android.gms")
+                || p.equals("com.google.android.gsf");
+    }
+
+    /** Preset quick toggles: system/status, music, only messages/reminders. */
+    public static boolean presetBlocks(Kind kind, String pkg, String category,
+            boolean excludeSystem, boolean excludeMusic, boolean onlyMessagesReminders) {
+        String c = lower(category);
+        if (excludeSystem && (isSystemPackage(pkg)
+                || c.equals("service") || c.equals("status") || c.equals("system"))) {
+            return true;
+        }
+        if (excludeMusic && kind == Kind.MUSIC) return true;
+        if (onlyMessagesReminders) {
+            return !(kind == Kind.MESSAGE || kind == Kind.MUSE
+                    || kind == Kind.CALL || kind == Kind.TIMER || kind == Kind.ALERT);
+        }
+        return false;
+    }
+
+    public static boolean isSensitiveDebugKey(String key) {
+        String k = lower(key);
+        return k.contains("token") || k.contains("password") || k.contains("secret")
+                || k.contains("auth") || k.contains("credential") || k.contains("cookie");
+    }
+
+    public static String truncateDebug(String value, int max) {
+        String v = value == null ? "" : value.replace('\n', ' ').replace('\r', ' ').trim();
+        if (v.length() <= max) return v;
+        return v.substring(0, Math.max(0, max - 1)) + "…";
+    }
+
+    private static boolean isGeneric(String value, String app) {
+        String v = clean(value).toLowerCase(Locale.UK);
+        String a = clean(app).toLowerCase(Locale.UK);
+        if (v.isEmpty() || v.equals(a) || v.equals("muse") || v.equals("sparky")
+                || v.equals("sparky mnemos") || v.equals("sparky island")
+                || v.equals("new message") || v.equals("you have a new message")
+                || v.equals("new notification") || v.equals("message")
+                || v.equals("notification") || v.equals("reply") || v.equals("open")
+                || v.equals("mark as read") || v.equals("dismiss")) return true;
+        if (v.matches("\\d+ (new )?(messages?|notifications?)")) return true;
+        if (v.matches("(new )?message from (muse|sparky( mnemos)?)")) return true;
+        if (v.matches("(muse|sparky( mnemos)?) (sent|replied|messaged)( you)?( a message)?")) return true;
+        return !a.isEmpty() && (v.equals("new message from " + a)
+                || v.equals(a + " notification"));
+    }
+
+    private static String firstUseful(String app, String... values) {
+        for (String value : values) {
+            String v = clean(value);
+            if (!v.isEmpty() && !isGeneric(v, app)) return v;
+        }
+        return "";
+    }
+
+    private static void addAll(List<String> out, String... values) {
+        for (String v : values) if (v != null) out.add(v);
+    }
+
+    private static String clean(String s) {
+        return s == null ? "" : s.replaceAll("[ \t]+", " ").trim();
+    }
+    private static String firstNonEmpty(String... values) {
+        for (String v : values) if (v != null && !v.isEmpty()) return v;
+        return "";
+    }
+
+    // ---- Reply send route (pure, unit tested) ----
+
+    public enum ReplyRoute { REMOTE_INPUT, OPEN_CLAUDE_TO_SEND, COPY_AND_OPEN }
+
+    /**
+     * RemoteInput is the only route that truly sends. Muse exposes no
+     * public send API/intent, so share-to-Muse only fills the compose box:
+     * it must be labelled "Open Muse to send", never presented as sent.
+     * Copy+paste is an explicit last resort, not a silent success.
+     */
+    public static ReplyRoute replyRoute(boolean hasRemoteInput, boolean claudeShareAvailable) {
+        if (hasRemoteInput) return ReplyRoute.REMOTE_INPUT;
+        return claudeShareAvailable ? ReplyRoute.OPEN_CLAUDE_TO_SEND : ReplyRoute.COPY_AND_OPEN;
+    }
+
+    public static String sendButtonLabel(ReplyRoute route) {
+        switch (route) {
+            case REMOTE_INPUT: return "Send reply";
+            case OPEN_CLAUDE_TO_SEND: return "Open Muse to send";
+            default: return "Copy and open Muse";
+        }
+    }
+
+    private static boolean containsAny(String s, String... needles) {
+        for (String n : needles) if (s.contains(n)) return true;
+        return false;
+    }
+    private static String lower(String s) { return s == null ? "" : s.toLowerCase(Locale.UK); }
+}
