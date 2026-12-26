@@ -151,6 +151,41 @@ public final class LogicTest {
         check(Logic.isTestKey("test") && Logic.isTestKey("test-123") && !Logic.isTestKey("k1"),
                 "test key detection");
 
+        // Transient Muse working/status updates never become popup cards.
+        check(Logic.isTransientStatus(Logic.Kind.MUSE, "com.facebook.aura",
+                "Sparky is working on your request", "", null, true), "working status ignored");
+        check(Logic.isTransientStatus(Logic.Kind.MUSE, "com.facebook.aura",
+                "Muse", "Sparky is working on your request...", "status", true),
+                "working status body ignored");
+        check(Logic.isTransientStatus(Logic.Kind.MUSE, "com.facebook.aura",
+                "Thinking...", "", null, false), "thinking status ignored");
+        check(Logic.isTransientStatus(Logic.Kind.MUSE, "com.facebook.aura",
+                "Processing your request", "", null, true), "processing status ignored");
+        check(Logic.isTransientStatus(Logic.Kind.GENERAL, "com.example.assistant",
+                "Still working", "", "status", true), "still working ongoing ignored");
+        check(!Logic.isTransientStatus(Logic.Kind.MUSE, "com.facebook.aura",
+                "Bag by the door", "Leave in 5 minutes", null, false),
+                "real muse reminder kept");
+        check(!Logic.isTransientStatus(Logic.Kind.MUSE, "com.facebook.aura",
+                "Finished working on your request", "Bag by the door, leave in 5 minutes",
+                null, false), "finished useful muse kept");
+        check(Logic.ignoreReason(false, false, false, false, false, false, true,
+                "status", true, true) == Logic.IgnoreReason.TRANSIENT_STATUS,
+                "debug decision transient status");
+
+        // Pill-first, tap-expand, stay-open behaviour.
+        for (Logic.Kind kind : Logic.Kind.values()) {
+            check(!Logic.shouldAutoExpandOnArrival(kind, false, false),
+                    "arrival pill first " + kind);
+            check(!Logic.shouldAutoExpandOnArrival(kind, true, false),
+                    "ongoing arrival pill first " + kind);
+        }
+        check(!Logic.shouldAutoExpandOnArrival(Logic.Kind.MUSE, false, true),
+                "test reminder pill first");
+        check(!Logic.DEFAULT_AUTO_COLLAPSE, "auto-collapse default off");
+        check(Logic.autoCollapseMs(true) == 0 && Logic.autoCollapseMs(false) == 0,
+                "expanded popup stays open, no timer");
+
         // Per-display position calibration.
         check(Logic.displayBucket(360, 820) == Logic.DisplayBucket.COVER_PORTRAIT, "bucket cover portrait");
         check(Logic.displayBucket(820, 360) == Logic.DisplayBucket.COVER_LANDSCAPE, "bucket cover landscape");

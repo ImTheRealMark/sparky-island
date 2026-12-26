@@ -256,7 +256,9 @@ public final class MainActivity extends Activity {
         actions.addView(open, weighted(1f));
         hero.addView(actions);
 
-        TextView replyNote = body("Reply works from the overlay over other apps: expand "
+        TextView replyNote = body("Notifications arrive as a pill and do not auto-expand. "
+                + "Tap the pill to open the popup; once open it stays open until you act. "
+                + "Test Reminder also starts as a pill. Reply works from the overlay over other apps: expand "
                 + "the card and tap Voice reply or Type reply. Message apps that offer a "
                 + "direct reply send straight away. Muse has no direct send button for "
                 + "other apps, so that button says Open Muse to send, and you press send "
@@ -620,12 +622,13 @@ public final class MainActivity extends Activity {
                     refreshIfRunning();
                 }));
         card.addView(divider(dp(16), dp(4)));
-        card.addView(toggleRow(R.drawable.ic_clock, "Auto-collapse (8s)",
-                "Expanded card folds back to the pill after 8 seconds",
-                prefs.autoCollapse(), v -> {
-                    prefs.setAutoCollapse(v);
-                    refreshIfRunning();
-                }));
+        TextView stayOpen = body("Popup stays open: notifications arrive as a pill. "
+                + "Tap the pill to expand; it stays open until you tap Done, "
+                + "Snooze, X, Open, reply or collapse. No auto-collapse timer.");
+        stayOpen.setTextSize(13);
+        stayOpen.setTextColor(MUTED);
+        stayOpen.setPadding(dp(2), dp(10), dp(2), dp(10));
+        card.addView(stayOpen);
         content.addView(card);
     }
 

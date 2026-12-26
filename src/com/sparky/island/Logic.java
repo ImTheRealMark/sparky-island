@@ -32,6 +32,16 @@ public final class Logic {
 
     public enum GestureAction { VOICE, KEYBOARD }
 
+    /** Notifications always arrive as a pill. The user taps to expand. */
+    public static boolean shouldAutoExpandOnArrival(Kind kind, boolean ongoing,
+            boolean testReminder) {
+        return false;
+    }
+
+    /** Once the user expands a popup it stays open until they act. */
+    public static final boolean DEFAULT_AUTO_COLLAPSE = false;
+    public static long autoCollapseMs(boolean ignoredLegacySetting) { return 0L; }
+
     /** Remap rule: long-press and double-tap always hold opposite actions. */
     public static GestureAction other(GestureAction a) {
         return a == GestureAction.VOICE ? GestureAction.KEYBOARD : GestureAction.VOICE;
@@ -161,8 +171,48 @@ public final class Logic {
     }
 
     /** Decision for notifications that should not become a card. */
+    /**
+     * Generic assistant progress text, e.g. "Sparky is working on your
+     * request". These updates must never become popup cards or re-expand
+     * anything. Real messages/reminders with useful extra content are kept.
+     */
+    public static boolean isTransientStatus(Kind kind, String pkg, String headline,
+            String body, String category, boolean ongoing) {
+        String text = (clean(headline) + " " + clean(body)).trim()
+                .toLowerCase(Locale.UK)
+                .replaceAll("[^a-z0-9 ]", " ")
+                .replaceAll("\\s+", " ").trim();
+        if (text.isEmpty()) return false;
+        boolean assistant = kind == Kind.MUSE || lower(pkg).contains("aura")
+                || lower(pkg).contains("muse") || text.contains("sparky")
+                || text.contains("muse");
+        if (!assistant && !ongoing) return false;
+        String[] phrases = {
+            "working on your request", "working on it", "still working",
+            "is working", "thinking", "processing your request", "processing",
+            "generating a response", "generating response", "preparing a response",
+            "preparing your response", "typing", "please wait", "in progress",
+            "working on your message", "looking into it"
+        };
+        boolean statusPhrase = false;
+        for (String phrase : phrases) {
+            if (text.equals(phrase) || text.startsWith(phrase + " ")
+                    || text.contains(" " + phrase + " ") || text.endsWith(" " + phrase)) {
+                statusPhrase = true;
+                break;
+            }
+        }
+        if (!statusPhrase) return false;
+        // Keep real content that merely mentions work in a fuller message.
+        if (text.length() > 90) return false;
+        String[] useful = {"bag", "leave", "reminder", "done", "finished",
+            "ready", "reply", "message from", "call", "door", "minutes"};
+        for (String word : useful) if (text.contains(word)) return false;
+        return true;
+    }
+
     public enum IgnoreReason { NONE, OWN_PACKAGE, GROUP_SUMMARY_WITH_CHILD,
-        GENERIC_ONGOING_SERVICE, MUTED, EXCLUDED, PRESET }
+        GENERIC_ONGOING_SERVICE, MUTED, EXCLUDED, PRESET, TRANSIENT_STATUS }
 
     public static IgnoreReason ignoreReason(boolean ownPackage, boolean muted,
             boolean groupSummary, boolean hasGroupChild, boolean ongoing,
@@ -175,7 +225,16 @@ public final class Logic {
             boolean excluded, boolean presetBlocked,
             boolean groupSummary, boolean hasGroupChild, boolean ongoing,
             String category, boolean detailKnown) {
+        return ignoreReason(ownPackage, muted, excluded, presetBlocked,
+                groupSummary, hasGroupChild, ongoing, category, detailKnown, false);
+    }
+
+    public static IgnoreReason ignoreReason(boolean ownPackage, boolean muted,
+            boolean excluded, boolean presetBlocked,
+            boolean groupSummary, boolean hasGroupChild, boolean ongoing,
+            String category, boolean detailKnown, boolean transientStatus) {
         if (ownPackage) return IgnoreReason.OWN_PACKAGE;
+        if (transientStatus) return IgnoreReason.TRANSIENT_STATUS;
         if (excluded) return IgnoreReason.EXCLUDED;
         if (presetBlocked) return IgnoreReason.PRESET;
         if (muted) return IgnoreReason.MUTED;

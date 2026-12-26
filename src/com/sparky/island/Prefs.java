@@ -41,16 +41,17 @@ public final class Prefs {
     // IslandService should read these (e.g. on ACTION_REFRESH / onCreate) and
     // honour them; MainActivity writes them and sends ACTION_REFRESH when the
     // island is running. Defaults preserve the pre-redesign behaviour, except
-    // auto-collapse, which is new and defaults on per the prototype.
+    // Popup behaviour is pill-first, tap to expand, then stay open until
+    // the user acts. Any legacy auto-collapse value is ignored/removed.
     /** Master switch: false means the user paused the island (do not auto-start). */
     public static final String KEY_ISLAND_ENABLED = "island_enabled";
     /** Pill/expanded card wraps the camera punch-hole cutout. */
     public static final String KEY_WRAP_CAMERA_CUTOUT = "wrap_camera_cutout";
     /** Music pill/expanded card shows the equalizer/visualizer. */
     public static final String KEY_MUSIC_VISUALIZER = "music_visualizer";
-    /** Expanded card auto-collapses after {@link #AUTO_COLLAPSE_MS}. */
+    /** Legacy key kept only so old installs can have it removed. */
     public static final String KEY_AUTO_COLLAPSE = "auto_collapse";
-    public static final long AUTO_COLLAPSE_MS = 8000L;
+    public static final long AUTO_COLLAPSE_MS = 0L;
 
     public boolean islandEnabled() { return sp.getBoolean(KEY_ISLAND_ENABLED, true); }
     public void setIslandEnabled(boolean v) { sp.edit().putBoolean(KEY_ISLAND_ENABLED, v).apply(); }
@@ -65,10 +66,18 @@ public final class Prefs {
         sp.edit().putBoolean(KEY_MUSIC_VISUALIZER, v).apply();
     }
 
-    public boolean autoCollapse() { return sp.getBoolean(KEY_AUTO_COLLAPSE, true); }
-    public void setAutoCollapse(boolean v) { sp.edit().putBoolean(KEY_AUTO_COLLAPSE, v).apply(); }
-    /** Delay before auto-collapse, or 0 when the user turned it off. */
-    public long autoCollapseMs() { return autoCollapse() ? AUTO_COLLAPSE_MS : 0L; }
+    public boolean autoCollapse() {
+        if (sp.contains(KEY_AUTO_COLLAPSE)) {
+            sp.edit().remove(KEY_AUTO_COLLAPSE).apply();
+        }
+        return Logic.DEFAULT_AUTO_COLLAPSE;
+    }
+    public void setAutoCollapse(boolean v) {
+        // Stay-open is the product behaviour; do not persist a timer.
+        sp.edit().remove(KEY_AUTO_COLLAPSE).apply();
+    }
+    /** Always 0: expanded popups stay open until the user clicks. */
+    public long autoCollapseMs() { return Logic.autoCollapseMs(autoCollapse()); }
 
     // Separate saved position per display: front/cover and inner, each
     // portrait and landscape. Legacy narrow/wide values migrate once.

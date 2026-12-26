@@ -75,8 +75,11 @@ public final class IslandNotificationListener extends NotificationListenerServic
                 prefs.onlyMessagesReminders());
         boolean summary = isSummary(sbn);
         boolean hasChild = summary && hasGroupChild(sbn);
+        boolean transientStatus = Logic.isTransientStatus(kind, sbn.getPackageName(),
+                content.headline, content.body, n.category, sbn.isOngoing());
         Logic.IgnoreReason ignore = Logic.ignoreReason(own, false, excluded, presetBlocked,
-                summary, hasChild, sbn.isOngoing(), n.category, content.detailKnown);
+                summary, hasChild, sbn.isOngoing(), n.category, content.detailKnown,
+                transientStatus);
         IslandBus.setLastDebug(debugText(sbn, app, raw, content, ignore, hasChild), !own);
         if (ignore != Logic.IgnoreReason.NONE) return;
 
@@ -89,6 +92,8 @@ public final class IslandNotificationListener extends NotificationListenerServic
         item.postTime = sbn.getPostTime();
         item.groupKey = sbn.getGroupKey() == null ? "" : sbn.getGroupKey();
         item.groupSummary = summary;
+        // Pill first for every arrival, including Muse, reminders,
+        // messages and calls. Mark taps the pill to expand the popup.
         IslandBus.post(item, expand && shouldExpand(sbn, kind));
         if (expand && kind == Logic.Kind.MUSE && prefs.speakMuse() && content.detailKnown) {
             speak(content.headline, content.body);
@@ -114,9 +119,7 @@ public final class IslandNotificationListener extends NotificationListenerServic
     }
 
     private boolean shouldExpand(StatusBarNotification sbn, Logic.Kind kind) {
-        if (sbn.isOngoing() && (kind == Logic.Kind.MUSIC || kind == Logic.Kind.TIMER
-                || kind == Logic.Kind.DOWNLOAD || kind == Logic.Kind.NAVIGATION)) return false;
-        return true;
+        return Logic.shouldAutoExpandOnArrival(kind, sbn.isOngoing(), false);
     }
 
     /** Recover every text-bearing field from the notification and public version. */

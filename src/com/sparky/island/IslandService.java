@@ -80,7 +80,7 @@ import java.util.regex.Pattern;
  * used because Android otherwise kills overlay windows.
  *
  * Companion toggles via Prefs: wrapCameraCutout, musicVisualizer and
- * autoCollapseMs are re-read on ACTION_REFRESH. Weekly/manual colour tints the
+ * stay-open behaviour has no collapse timer. Weekly/manual colour tints the
  * primary button and borders as an accent; emerald #22D38B is the default.
  */
 public final class IslandService extends Service implements IslandBus.Listener {
@@ -116,7 +116,6 @@ public final class IslandService extends Service implements IslandBus.Listener {
     private float islandRadiusPx;
     private LinearLayout pill;
     private SparkyView sparky;
-    private View cameraSpacer;
     private TextView pillLabel;
     private TextView pillChip;
     private WaveformView pillEqualizer;
@@ -159,6 +158,8 @@ public final class IslandService extends Service implements IslandBus.Listener {
     private boolean initialised;
     private State state = State.IDLE;
     private boolean screenOn = true;
+    private State stateBeforeScreenOff = State.IDLE;
+    private boolean replyWasOpenBeforeScreenOff;
     private boolean excludedMode;
     private IslandBus.Item current;
     private IslandBus.Item pendingItem;
@@ -224,7 +225,8 @@ public final class IslandService extends Service implements IslandBus.Listener {
                         "Sparky Island", "Bag by the door", "Leave in 5 minutes",
                         Logic.Kind.MUSE, null, -1, 0);
                 test.postTime = now;
-                IslandBus.post(test, true);
+                IslandBus.post(test, Logic.shouldAutoExpandOnArrival(
+                        Logic.Kind.MUSE, false, true));
             }
         }
         return START_STICKY;
@@ -381,23 +383,31 @@ public final class IslandService extends Service implements IslandBus.Listener {
     private void buildPill() {
         pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
-        pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(5), dp(4), dp(10), dp(4));
+        // Hard-left group: avatar + headline start at the left padding.
+        // Any spare width sits after the headline, before the chip.
+        pill.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        pill.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        pill.setPadding(dp(4), dp(4), dp(8), dp(4));
         sparky = new SparkyView(this);
         sparky.setClickable(false);
         pill.addView(sparky, new LinearLayout.LayoutParams(dp(28), dp(28)));
-        cameraSpacer = new View(this);
-        pill.addView(cameraSpacer, new LinearLayout.LayoutParams(dp(8), dp(1)));
         pillLabel = label(13, TEXT);
         pillLabel.setTypeface(Typeface.DEFAULT_BOLD);
         pillLabel.setSingleLine(true);
         pillLabel.setEllipsize(TextUtils.TruncateAt.END);
         pillLabel.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        pillLabel.setTextAlignment(View.TEXT_ALIGNMENT_TEXT_START);
+        pillLabel.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        pillLabel.setTextDirection(View.TEXT_DIRECTION_LTR);
+        pillLabel.setPadding(0, 0, 0, 0);
         pillLabel.setMinWidth(0);
         pillLabel.setMinimumWidth(0);
         pillLabel.setIncludeFontPadding(false);
-        pill.addView(pillLabel, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        labelLp.leftMargin = dp(6); // small gap immediately after avatar
+        labelLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        pill.addView(pillLabel, labelLp);
         pillChip = label(11, AMBER);
         pillChip.setTypeface(Typeface.DEFAULT_BOLD);
         pillChip.setSingleLine(true);
@@ -509,7 +519,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
             float textDp = pillLabel.getPaint().measureText(
                     pillLabel.getText() == null ? "" : pillLabel.getText().toString())
                     / density;
-            int extrasDp = 5 + 28 + 8 + 10; // padding, avatar, gap, right pad
+            int extrasDp = 4 + 28 + 6 + 8; // left pad, avatar, gap, right pad
             if (pillChip != null && pillChip.getVisibility() == View.VISIBLE) {
                 extrasDp += 6 + Math.round(pillChip.getPaint().measureText(
                         pillChip.getText().toString()) / density) + 14;
@@ -570,7 +580,6 @@ public final class IslandService extends Service implements IslandBus.Listener {
                 ? Color.argb(150, Color.red(accent()), Color.green(accent()), Color.blue(accent()))
                 : ISLAND_BORDER;
         islandBg.setStroke(Math.max(1, dp(1) / 2), border);
-        updatePillSpacer(toW);
         syncAmbientAnimations();
 
         if (morphAnimator != null) { morphAnimator.cancel(); morphAnimator = null; }
@@ -646,17 +655,6 @@ public final class IslandService extends Service implements IslandBus.Listener {
             v.setVisibility(v == keep ? View.VISIBLE : View.GONE);
         }
         syncAmbientAnimations();
-    }
-
-    /** Fixed small gap only. Text starts beside the avatar, never pushed
-     *  into the right half where it was cut off. */
-    private void updatePillSpacer(int islandWidthPx) {
-        if (cameraSpacer == null) return;
-        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) cameraSpacer.getLayoutParams();
-        if (lp.width != dp(8)) {
-            lp.width = dp(8);
-            cameraSpacer.setLayoutParams(lp);
-        }
     }
 
     private void applyLayout() {
@@ -738,24 +736,21 @@ public final class IslandService extends Service implements IslandBus.Listener {
         if (blinkLoop != null) handler.removeCallbacks(blinkLoop);
     }
 
-    // ---- Auto-collapse (8s idle, reset on interaction) ----
+    // ---- Stay open until the user clicks ----
 
     private void scheduleAutoCollapse() {
+        // Deliberately no timer. Once Mark taps the pill to expand, the
+        // popup stays open until Done/Snooze/X/Open/reply/collapse.
         cancelAutoCollapse();
-        long ms = prefs.autoCollapseMs();
-        if (ms <= 0 || replyOpen || !screenOn) return;
-        if (state != State.EXPANDED && state != State.MUSIC) return;
-        autoCollapse = () -> { if (!replyOpen) collapse(); };
-        handler.postDelayed(autoCollapse, ms);
     }
 
     private void cancelAutoCollapse() {
         if (autoCollapse != null) { handler.removeCallbacks(autoCollapse); autoCollapse = null; }
     }
 
-    /** Any touch on the island resets the auto-collapse idle timer. */
+    /** Touch never starts a collapse timer; popup stays until user action. */
     private void noteInteraction() {
-        if (isExpandedState() && !replyOpen) scheduleAutoCollapse();
+        cancelAutoCollapse();
     }
 
 
@@ -961,7 +956,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
         snoozeReturn = () -> {
             IslandBus.clearSnooze(item.key);
             IslandBus.Item back = IslandBus.byKey(item.key);
-            if (back != null && !IslandBus.isSuppressed(back)) showItem(back, true);
+            if (back != null && !IslandBus.isSuppressed(back)) showItem(back, false);
         };
         handler.postDelayed(snoozeReturn, SNOOZE_MS);
         showToast("Snoozed 10m", R.drawable.ic_clock, pillStateFor(current));
@@ -1761,9 +1756,12 @@ public final class IslandService extends Service implements IslandBus.Listener {
         }
         setWindowFocusable(false);
         if (pendingItem != null) {
-            IslandBus.Item next = pendingItem;
+            current = pendingItem;
             pendingItem = null;
-            showItem(next, true);
+            excludedMode = false;
+            refreshColours();
+            morphTo(pillStateFor(current), true);
+            updatePill();
             return;
         }
         // Back to the expanded card it came from.
@@ -2122,6 +2120,10 @@ public final class IslandService extends Service implements IslandBus.Listener {
                                 ? "Airplane mode on" : "Airplane mode off");
                         break;
                     case Intent.ACTION_SCREEN_OFF:
+                        if (screenOn) {
+                            stateBeforeScreenOff = state;
+                            replyWasOpenBeforeScreenOff = replyOpen;
+                        }
                         screenOn = false;
                         cancelAutoCollapse();
                         cancelToastReturn();
@@ -2133,15 +2135,27 @@ public final class IslandService extends Service implements IslandBus.Listener {
                             sparky.setListening(false);
                             setWindowFocusable(false);
                         }
-                        // Off state: hidden, no animation, no wake lock.
-                        morphTo(pillStateFor(current), false);
+                        // Hidden while screen is off, but preserve whether
+                        // the user had expanded the popup. Do not collapse it.
                         root.setVisibility(View.INVISIBLE);
                         break;
                     case Intent.ACTION_SCREEN_ON:
                         if (!screenOn) {
                             screenOn = true;
                             root.setVisibility(View.VISIBLE);
-                            morphTo(state, false);
+                            State restore = stateBeforeScreenOff;
+                            if (restore == State.VOICE && !replyWasOpenBeforeScreenOff) {
+                                restore = current != null && current.kind == Logic.Kind.MUSIC
+                                        ? State.MUSIC : State.EXPANDED;
+                            }
+                            if (restore == State.TOAST) restore = pillStateFor(current);
+                            if (current == null && (restore == State.EXPANDED
+                                    || restore == State.MUSIC || restore == State.VOICE)) {
+                                restore = State.IDLE;
+                            }
+                            // Restore exactly once, without a timer and
+                            // without treating it as a new arrival.
+                            morphTo(restore, false);
                             updatePill();
                             startBlink();
                         }

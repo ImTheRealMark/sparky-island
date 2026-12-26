@@ -31,8 +31,8 @@ The images below are labelled mock renders of the current interface, not device 
 - Expanded reminder matches the flagship example: large circular emblem, source and amber time pill, Open and close buttons in the header, equal-width Done and Snooze pills, and a reply dock with keyboard icon left and microphone right.
 - The same notification never pops up repeatedly: identical re-posts are de-duplicated by key, post time and content, dismissed and snoozed cards stay hidden, and the test reminder is single-shot.
 - Voice reply shows a seven-bar waveform, Listening state, Re-speak, transcript card and Edit Text.
-- Companion app has a master toggle, progressive permission setup that collapses when complete, privacy chips and Quick Customization toggles for camera wrapping, music visualizer and auto-collapse.
-- Expands into a popup card for reminders and notifications.
+- Companion app has a master toggle, progressive permission setup that collapses when complete, privacy chips and Quick Customization toggles for camera wrapping and music visualizer. Notifications arrive as a pill and do not auto-expand; tap the pill to expand, and the popup stays open until you tap Done, Snooze, X, Open, reply or collapse. There is no auto-collapse timer. Generic Muse working/thinking/processing status notifications are ignored as transient status and never become popup cards.
+- Tap the pill to expand into a popup card for reminders and notifications; it does not auto-expand on arrival.
 - Puts useful content first: sender, conversation, headline and message body where the notification provides them.
 - Classifies common notification types, including messages, reminders, calls, timers, music, navigation, downloads, deliveries, rides, scores and workouts.
 - Offers source-app actions where Android exposes them.
