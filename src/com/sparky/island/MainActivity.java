@@ -3,6 +3,7 @@ package com.sparky.island;
 import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
@@ -18,6 +19,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -80,6 +82,8 @@ public final class MainActivity extends Activity {
     private Logic.DisplayBucket editBucket;
     private boolean whyExpanded;
     private int pendingScrollY = -1;
+    private static final int REQUEST_AVATAR_IMAGE = 4101;
+    private boolean avatarImporting;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -138,6 +142,7 @@ public final class MainActivity extends Activity {
         buildHero(running, widthDp);
         buildSetup();
         buildQuickCustomization();
+        buildAvatar();
         buildPositionSize();
         buildColour();
         buildGestures();
@@ -164,7 +169,8 @@ public final class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
 
-        // Avatar emblem in a rounded square with an emerald glow edge.
+        // Avatar emblem in a rounded square with a weekly-colour glow edge.
+        // Default Sparky, or the user's own chosen avatar image.
         int emblem = compact ? 64 : 84;
         LinearLayout emblemBox = new LinearLayout(this);
         emblemBox.setGravity(Gravity.CENTER);
@@ -172,16 +178,19 @@ public final class MainActivity extends Activity {
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{ELEVATED, OBSIDIAN});
         emblemBg.setCornerRadius(dp(22));
-        emblemBg.setStroke(Math.max(1, dp(1)), 0x6622D38B);
+        emblemBg.setStroke(Math.max(1, dp(1)),
+                Color.argb(102, Color.red(accentColour()),
+                        Color.green(accentColour()), Color.blue(accentColour())));
         emblemBox.setBackground(emblemBg);
         emblemBox.setElevation(dp(8));
         if (Build.VERSION.SDK_INT >= 28) {
-            emblemBox.setOutlineAmbientShadowColor(EMERALD);
-            emblemBox.setOutlineSpotShadowColor(EMERALD);
+            emblemBox.setOutlineAmbientShadowColor(accentColour());
+            emblemBox.setOutlineSpotShadowColor(accentColour());
         }
         SparkyView sparky = new SparkyView(this);
-        sparky.setColour(EMERALD);
-        sparky.setContentDescription("Sparky avatar");
+        sparky.setColour(accentColour());
+        sparky.setContentDescription(AvatarStore.hasCustom(this)
+                ? "Your custom avatar" : "Sparky avatar");
         emblemBox.addView(sparky, new LinearLayout.LayoutParams(
                 dp(emblem - 8), dp(emblem - 8)));
         row.addView(emblemBox, new LinearLayout.LayoutParams(dp(emblem), dp(emblem)));
@@ -557,7 +566,9 @@ public final class MainActivity extends Activity {
                 + "reliable overlay. Bluetooth is optional, for headphones connected alerts.\n\n"
                 + "No internet permission, no account, no tracking. Accessibility is not "
                 + "used, so Sparky cannot read your screen; the trade-off is it cannot "
-                + "auto-hide inside chosen apps.\n\n"
+                + "auto-hide inside chosen apps. The avatar picker uses Android's "
+                + "photo picker, so no photo-library permission is needed and only "
+                + "the one image you choose is copied, privately, onto this phone.\n\n"
                 + "Notification text is held in memory only (last 20), never saved or "
                 + "logged, and cleared when the island stops. Event-driven design: no "
                 + "polling, wake locks, GPS or background network. Animation is brief "
@@ -630,6 +641,155 @@ public final class MainActivity extends Activity {
         stayOpen.setPadding(dp(2), dp(10), dp(2), dp(10));
         card.addView(stayOpen);
         content.addView(card);
+    }
+
+    /** Weekly/manual accent; emerald week uses the brighter flagship emerald. */
+    private int accentColour() {
+        int c = prefs.colour();
+        return c == Logic.COLOURS[1] ? EMERALD : c;
+    }
+
+    /**
+     * Avatar: default Sparky for everyone, or your own Muse avatar image.
+     * There is no Muse avatar API and no internet permission, so the app
+     * cannot fetch another person's avatar automatically. The system photo
+     * picker reads only the one image chosen; a centre-cropped copy is
+     * stored privately on this phone. Weekly colour glow/ring still
+     * applies around a custom avatar.
+     */
+    private void buildAvatar() {
+        boolean custom = AvatarStore.hasCustom(this);
+        content.addView(sectionHeading("Avatar",
+                custom ? "Custom" : "Default Sparky", custom));
+        LinearLayout card = card();
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        SparkyView preview = new SparkyView(this);
+        preview.setColour(accentColour());
+        preview.setContentDescription(custom
+                ? "Current avatar preview, your custom image"
+                : "Current avatar preview, default Sparky");
+        row.addView(preview, new LinearLayout.LayoutParams(dp(72), dp(72)));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(custom ? "Your avatar" : "Sparky avatar");
+        title.setTextColor(TEXT);
+        title.setTextSize(15);
+        title.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        texts.addView(title);
+        TextView explain = body("Default is Sparky. Choose your own Muse "
+                + "avatar image or screenshot and it is used in the pill, "
+                + "popup and here, with the weekly colour glow around it. "
+                + "Stored only on this phone. No internet, no account, and "
+                + "no photo-library permission: Android's picker shares only "
+                + "the one image you pick. Centre-cropped to a circle, so "
+                + "pick an image with the face in the middle.");
+        explain.setTextSize(13);
+        texts.addView(explain);
+        LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textsLp.leftMargin = dp(14);
+        row.addView(texts, textsLp);
+        card.addView(row);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        actionsLp.topMargin = dp(14);
+        actions.setLayoutParams(actionsLp);
+        Button choose = primaryPill(avatarImporting
+                ? "Importing..." : "Choose avatar image",
+                v -> chooseAvatarImage());
+        choose.setEnabled(!avatarImporting);
+        if (avatarImporting) choose.setAlpha(0.6f);
+        Button reset = quietPill("Reset to Sparky", 0, v -> {
+            if (avatarImporting) {
+                toast("Wait for the avatar import to finish");
+                return;
+            }
+            if (!AvatarStore.hasCustom(this)) {
+                toast("Already using Sparky");
+                return;
+            }
+            AvatarStore.reset(this);
+            refreshIfRunning();
+            rebuildPreserving();
+            toast("Avatar reset to Sparky");
+        });
+        reset.setEnabled(!avatarImporting);
+        if (avatarImporting) reset.setAlpha(0.6f);
+        actions.addView(choose, weighted(1.4f));
+        actions.addView(reset, weighted(1f));
+        card.addView(actions);
+        content.addView(card);
+    }
+
+    /**
+     * System Photo Picker on Android 13+, document picker before that.
+     * Neither needs a storage/media permission; the result grants access
+     * to the single selected image only.
+     */
+    private void chooseAvatarImage() {
+        if (avatarImporting) return;
+        Intent pick;
+        if (Build.VERSION.SDK_INT >= 33) {
+            pick = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            pick.setType("image/*");
+        } else {
+            pick = documentPickerIntent();
+        }
+        try {
+            startActivityForResult(pick, REQUEST_AVATAR_IMAGE);
+        } catch (ActivityNotFoundException e) {
+            try {
+                startActivityForResult(documentPickerIntent(),
+                        REQUEST_AVATAR_IMAGE);
+            } catch (ActivityNotFoundException e2) {
+                toast("No image picker found on this phone");
+            }
+        }
+    }
+
+    private Intent documentPickerIntent() {
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        pick.addCategory(Intent.CATEGORY_OPENABLE);
+        pick.setType("image/*");
+        return pick;
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode,
+            Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_AVATAR_IMAGE) return;
+        Uri uri = data == null ? null : data.getData();
+        if (resultCode != RESULT_OK || uri == null) return; // cancelled: keep current
+        avatarImporting = true;
+        rebuildPreserving();
+        // Decode/crop off the UI thread; one short job, no polling.
+        new Thread(() -> {
+            boolean ok = AvatarStore.importFromUri(
+                    getApplicationContext(), uri);
+            runOnUiThread(() -> {
+                avatarImporting = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (ok) {
+                    refreshIfRunning();
+                    rebuildPreserving();
+                    toast("Avatar updated. It stays on this phone only.");
+                } else {
+                    rebuildPreserving();
+                    toast("That image could not be used. "
+                            + "Keeping " + (AvatarStore.hasCustom(this)
+                                    ? "your current avatar." : "Sparky."));
+                }
+            });
+        }, "avatar-import").start();
     }
 
     private interface ToggleSetter { void set(boolean value); }

@@ -738,7 +738,14 @@ public final class IslandService extends Service implements IslandBus.Listener {
 
     private void refreshColours() {
         int accent = accent();
-        if (sparky != null) sparky.setColour(accent);
+        // Avatar may have been picked/reset in settings: reload the pill
+        // emblem; expanded/music/voice headers rebuild below with fresh
+        // SparkyViews. Weekly accent glow/ring applies either way.
+        AvatarStore.invalidate();
+        if (sparky != null) {
+            sparky.reloadAvatar();
+            sparky.setColour(accent);
+        }
         if (pillEqualizer != null) pillEqualizer.setColour(accent);
         if (pillMusicIcon != null) pillMusicIcon.setColorFilter(accent);
         if (toastIcon != null) toastIcon.setColorFilter(accent);

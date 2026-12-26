@@ -558,6 +558,69 @@ public final class Logic {
         return Math.max(70, Math.min(140, size));
     }
 
+    // ---- Custom avatar image (pure, unit tested) ----
+
+    /** Stored custom avatar is centre-cropped square, at most this size. */
+    public static final int AVATAR_MAX_PX = 512;
+
+    /**
+     * Power-of-two decode sample size so a huge photo/screenshot is never
+     * decoded at full size just to become a small circular avatar. The
+     * sampled image stays at least maxPx on its shorter side where the
+     * source allows, so the centre crop is not upscaled from a thumbnail.
+     */
+    public static int avatarSampleSize(int width, int height, int maxPx) {
+        if (width <= 0 || height <= 0 || maxPx <= 0) return 1;
+        int sample = 1;
+        while (Math.min(width, height) / (sample * 2) >= maxPx) {
+            sample *= 2;
+        }
+        // Extremely wide/tall images: also cap the long side so decode
+        // memory stays bounded even when the short side is small.
+        while (Math.max(width, height) / sample > maxPx * 8) {
+            sample *= 2;
+        }
+        return sample;
+    }
+
+    /** Centre square crop: {left, top, size}. Invalid sizes give zeros. */
+    public static int[] avatarCentreCrop(int width, int height) {
+        if (width <= 0 || height <= 0) return new int[]{0, 0, 0};
+        int size = Math.min(width, height);
+        return new int[]{(width - size) / 2, (height - size) / 2, size};
+    }
+
+    /**
+     * EXIF orientation (android.media.ExifInterface values) to clockwise
+     * rotation degrees. Mirrored orientations still report their rotation;
+     * the store applies the mirror flip separately.
+     */
+    public static int avatarRotationDegrees(int exifOrientation) {
+        switch (exifOrientation) {
+            case 3: case 4: return 180;   // ROTATE_180 / FLIP_VERTICAL
+            case 5: case 6: return 90;    // TRANSPOSE / ROTATE_90
+            case 7: case 8: return 270;   // TRANSVERSE / ROTATE_270
+            // Mirrored cases apply rotation then a horizontal flip.
+            default: return 0;            // NORMAL / FLIP_HORIZONTAL / unknown
+        }
+    }
+
+    /** True for EXIF orientations that also mirror the image. */
+    public static boolean avatarMirrored(int exifOrientation) {
+        return exifOrientation == 2 || exifOrientation == 4
+                || exifOrientation == 5 || exifOrientation == 7;
+    }
+
+    /**
+     * Custom avatar is used only when the user chose one and the private
+     * copy still exists with content. Anything else falls back to the
+     * bundled Sparky avatar; never a blank circle.
+     */
+    public static boolean shouldUseCustomAvatar(boolean chosen,
+            boolean fileExists, long fileLength) {
+        return chosen && fileExists && fileLength > 0;
+    }
+
     private static boolean containsAny(String s, String... needles) {
         for (String n : needles) if (s.contains(n)) return true;
         return false;

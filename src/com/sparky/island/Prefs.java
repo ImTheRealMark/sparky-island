@@ -37,6 +37,22 @@ public final class Prefs {
     public boolean speakMuse() { return sp.getBoolean("speak_muse", false); }
     public void setSpeakMuse(boolean v) { sp.edit().putBoolean("speak_muse", v).apply(); }
 
+    // ---- Custom avatar ----
+    // Only a flag + version live here. The image itself is a private file
+    // in app storage (AvatarStore); no URI, path or account is stored.
+    // Version bumps on every change so cached bitmaps reload.
+    public boolean customAvatarChosen() {
+        return sp.getBoolean("custom_avatar", false);
+    }
+    public int customAvatarVersion() {
+        return sp.getInt("custom_avatar_version", 0);
+    }
+    public void setCustomAvatarChosen(boolean v) {
+        sp.edit().putBoolean("custom_avatar", v)
+                .putInt("custom_avatar_version", customAvatarVersion() + 1)
+                .apply();
+    }
+
     // ---- Companion redesign (26 Dec 2026): master switch + Quick Customization ----
     // IslandService should read these (e.g. on ACTION_REFRESH / onCreate) and
     // honour them; MainActivity writes them and sends ACTION_REFRESH when the

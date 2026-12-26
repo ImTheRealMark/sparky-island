@@ -1,6 +1,6 @@
 # Sparky Island
 
-Sparky Island is a personal Android "dynamic island" companion. A pure OLED-black pill morphs around the front camera, absorbing the punch-hole cutout, with Sparky, a glowing-haired wizard robot, in a circular emblem. When something needs attention, the same island springs open into a popup card showing the useful part of a notification, with quick actions and an integrated voice or typed reply dock. The companion app uses an obsidian glass design with progressive setup, privacy chips and quick customization.
+Sparky Island is a personal Android "dynamic island" companion. A pure OLED-black pill morphs around the front camera, absorbing the punch-hole cutout, with Sparky, a glowing-haired wizard robot, in a circular emblem by default. Downloaders can replace Sparky with their own Muse avatar image in settings. When something needs attention, the same island springs open into a popup card showing the useful part of a notification, with quick actions and an integrated voice or typed reply dock. The companion app uses an obsidian glass design with progressive setup, privacy chips and quick customization.
 
 It is built for people who want notifications to be glanceable and actionable without opening the source app, while keeping notification text on the phone. There is no account, no analytics, no advertising and no internet permission.
 
@@ -8,7 +8,7 @@ It is built for people who want notifications to be glanceable and actionable wi
 
 ## Screenshots
 
-The images below are labelled mock renders of the current interface, not device screenshots. They show the intended layout for the collapsed pill, expanded popup, voice reply, companion setup and app exclusion screen.
+The images below are labelled mock renders of the current interface, not device screenshots. They show the intended layout for the collapsed pill, expanded popup, voice reply, companion setup, app exclusion and avatar picker screens. The purple wizard in some mocks is a placeholder for a downloader's own chosen avatar.
 
 ![Sparky Island overview mock](docs/screenshots/overview-mock.png)
 
@@ -20,14 +20,14 @@ The images below are labelled mock renders of the current interface, not device 
 | --- | --- |
 | ![Reply panel mock](docs/screenshots/reply-panel-mock.png) | ![Companion setup mock](docs/screenshots/companion-setup-mock.png) |
 
-| App exclusion |  |
+| App exclusion | Avatar picker |
 | --- | --- |
 | --- | --- |
-| ![App exclusion mock](docs/screenshots/app-exclusion-mock.png) |  |
+| ![App exclusion mock](docs/screenshots/app-exclusion-mock.png) | ![Avatar picker mock](docs/screenshots/avatar-picker-mock.png) |
 
 ## What it does
 
-- Shows a pure black morphing pill around the camera: circular Sparky avatar left, headline immediately beside it (long titles ellipsize inside the pill, never clipped by the chip), amber time chip on the right, equalizer for music and a breathing dot when idle.
+- Shows a pure black morphing pill around the camera: circular avatar left (Sparky by default, or your own chosen image), headline immediately beside it (long titles ellipsize inside the pill, never clipped by the chip), amber time chip on the right, equalizer for music and a breathing dot when idle.
 - Expanded reminder matches the flagship example: large circular emblem, source and amber time pill, Open and close buttons in the header, equal-width Done and Snooze pills, and a reply dock with keyboard icon left and microphone right.
 - The same notification never pops up repeatedly: identical re-posts are de-duplicated by key, post time and content, dismissed and snoozed cards stay hidden, and the test reminder is single-shot.
 - Voice reply shows a seven-bar waveform, Listening state, Re-speak, transcript card and Edit Text.
@@ -40,7 +40,8 @@ The images below are labelled mock renders of the current interface, not device 
 - Provides voice reply using Android speech recognition and typed reply inside the overlay, so replying can start over another app.
 - Lets you exclude noisy apps easily, either from the popup or from the Apps settings list.
 - Includes quick alerts for events such as charging, headphones or Bluetooth audio, Wi-Fi changes and airplane mode.
-- Rotates a bold accent colour weekly from Monday, with a manual override in settings. The avatar itself is not recoloured.
+- Rotates a bold accent colour weekly from Monday, with a manual override in settings. The avatar itself is not recoloured; the weekly colour drives the glow and ring around either avatar.
+- **Avatar picker:** everyone gets Sparky by default. In **Settings, Avatar, Choose avatar image**, each downloader can pick their own Muse avatar image or screenshot instead. Android's photo picker shares only the one selected image, so no photo-library permission is needed. The image is centre-cropped to a circle, downscaled, and copied into private app storage on that phone only. **Reset to Sparky** removes the custom copy and restores the default. There is no public Muse avatar API and the app has no internet permission, so another person's avatar cannot be fetched automatically; choosing an image is the private on-device route.
 - Includes a "Last notification debug" view to show exactly which fields a notification supplied when its text cannot be extracted.
 
 ## How to use
@@ -57,7 +58,8 @@ The images below are labelled mock renders of the current interface, not device 
 6. Tap the pill to expand the current card. Tap the close button or pill again to shrink it. Done dismisses the card for good; Snooze hides it for 10 minutes.
 7. Use the reply dock on the card: **Reply to Muse...** or the keyboard icon for typing, microphone on the right for voice. Gestures below also work.
 8. If an app is too noisy, long-press the popup header, or open settings and use the Apps list.
-9. Position: settings saves front screen and inner screen positions separately (portrait and landscape too). Use the wider left/right slider, or tap **Drag pill to position**, drag the card so the pill centre sits on the camera hole, then Save. Reset clears that screen only.
+9. Avatar (optional): open **Avatar**, tap **Choose avatar image**, and pick your Muse avatar image or screenshot with the face in the middle. It appears in the pill, popup and settings. Tap **Reset to Sparky** to go back to the default.
+10. Position: settings saves front screen and inner screen positions separately (portrait and landscape too). Use the wider left/right slider, or tap **Drag pill to position**, drag the card so the pill centre sits on the camera hole, then Save. Reset clears that screen only.
 
 ### Gestures
 
@@ -119,7 +121,7 @@ The Apps list shows apps seen in notifications first, then launchable apps throu
 | Network and Wi-Fi state | Detects connectivity quick alerts. This is not internet access. |
 | Bluetooth connect | Detects Bluetooth audio quick alerts. |
 
-There is deliberately **no `INTERNET` permission** and **no Accessibility service**.
+There is deliberately **no `INTERNET` permission**, **no Accessibility service**, and **no photo/media library permission**. The avatar picker uses the system photo picker (or document picker on older Android), which grants access to the single image the user selects and nothing else.
 
 ## Privacy, security and battery
 
@@ -128,6 +130,7 @@ There is deliberately **no `INTERNET` permission** and **no Accessibility servic
 - No internet permission, so the app itself cannot upload notification text.
 - Notification text is held in memory only, limited to recent items, and cleared when the island stops.
 - App exclusions and settings are stored locally on the phone.
+- A chosen custom avatar is stored as a private, centre-cropped copy in app storage on the phone. It is never uploaded, and Reset to Sparky deletes it. A corrupt or unsupported image falls back to Sparky instead of showing a blank circle.
 - Debug information stays in memory and is only shared if you copy or screenshot it yourself.
 - Event-driven design: no polling, no wake locks and no GPS.
 - Animation is limited to the 460ms island morph and short state transitions. Breathing dot, music equalizer and listening waveform run only while visible and active, and stop when the screen is off.
@@ -141,7 +144,7 @@ Battery impact should mainly come from the foreground service and overlay being 
 - Some manufacturers, including Samsung devices with aggressive battery management, may stop the overlay or notification listener until the app is exempted from battery optimisation.
 - Notifications with no message body cannot be turned into useful cards. The debug view can prove what the source app sent.
 - Direct reply only works where the source app exposes RemoteInput.
-- Muse has no public send API or intent used by this project, so Muse replies open Muse with text prepared and still need a manual send press.
+- Muse has no public send API or intent used by this project, so Muse replies open Muse with text prepared and still need a manual send press. Likewise there is no Muse avatar API used here, so avatars are not fetched automatically; downloaders choose their own avatar image in settings, centre-cropped, so an off-centre face in a screenshot may need a better-centred image.
 - Without Accessibility, Sparky Island cannot read the screen, detect every foreground app reliably, or auto-hide inside chosen apps.
 - Music controls and progress depend on what the source notification exposes. This is not a full MediaSession replacement.
 - Classification of deliveries, rides, scores and workouts is pattern-based and can be wrong.

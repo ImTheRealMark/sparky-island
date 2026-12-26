@@ -240,6 +240,46 @@ public final class LogicTest {
         check(Logic.visualTopForWindowYDp(-12) == 0, "touch ring visual restored");
         check(Logic.visualTopForWindowYDp(Logic.windowYForVisualTopDp(40)) == 40,
                 "touch ring round trip");
+
+        // Custom avatar: sampled decode, centre crop, EXIF, fallback.
+        check(Logic.AVATAR_MAX_PX == 512, "avatar max px");
+        check(Logic.avatarSampleSize(512, 512, 512) == 1, "avatar sample exact");
+        check(Logic.avatarSampleSize(400, 400, 512) == 1, "avatar sample small no upscale decode");
+        check(Logic.avatarSampleSize(4096, 4096, 512) == 8, "avatar sample huge square");
+        check(Logic.avatarSampleSize(8000, 1000, 512) == 2, "avatar sample wide keeps short side");
+        check(Logic.avatarSampleSize(1000, 8000, 512) == 2, "avatar sample tall keeps short side");
+        check(Logic.avatarSampleSize(20000, 500, 512) == 8, "avatar sample panorama bounded");
+        check(Logic.avatarSampleSize(0, 100, 512) == 1, "avatar sample invalid safe");
+        int[] cropWide = Logic.avatarCentreCrop(800, 600);
+        check(cropWide[0] == 100 && cropWide[1] == 0 && cropWide[2] == 600,
+                "avatar centre crop wide");
+        int[] cropTall = Logic.avatarCentreCrop(600, 800);
+        check(cropTall[0] == 0 && cropTall[1] == 100 && cropTall[2] == 600,
+                "avatar centre crop tall");
+        int[] cropSquare = Logic.avatarCentreCrop(512, 512);
+        check(cropSquare[0] == 0 && cropSquare[1] == 0 && cropSquare[2] == 512,
+                "avatar centre crop square");
+        check(Logic.avatarCentreCrop(0, 0)[2] == 0, "avatar crop invalid");
+        check(Logic.avatarRotationDegrees(1) == 0, "exif normal no rotation");
+        check(Logic.avatarRotationDegrees(3) == 180, "exif rotate 180");
+        check(Logic.avatarRotationDegrees(6) == 90, "exif rotate 90");
+        check(Logic.avatarRotationDegrees(8) == 270, "exif rotate 270");
+        check(Logic.avatarRotationDegrees(5) == 90 && Logic.avatarMirrored(5),
+                "exif transpose mirrored");
+        check(Logic.avatarRotationDegrees(7) == 270 && Logic.avatarMirrored(7),
+                "exif transverse mirrored");
+        check(Logic.avatarMirrored(2) && Logic.avatarMirrored(4)
+                && !Logic.avatarMirrored(1) && !Logic.avatarMirrored(6),
+                "exif mirror set");
+        check(Logic.avatarRotationDegrees(99) == 0 && !Logic.avatarMirrored(99),
+                "exif unknown safe");
+        check(Logic.shouldUseCustomAvatar(true, true, 1234), "custom avatar used");
+        check(!Logic.shouldUseCustomAvatar(false, true, 1234),
+                "custom avatar not chosen falls back");
+        check(!Logic.shouldUseCustomAvatar(true, false, 0),
+                "custom avatar missing file falls back");
+        check(!Logic.shouldUseCustomAvatar(true, true, 0),
+                "custom avatar empty file falls back");
         System.out.println("LogicTest: " + passed + " passed");
     }
 }
