@@ -44,7 +44,7 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
-import android.view.GestureDetector;
+import android.view.HapticFeedbackConstants;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -89,6 +89,7 @@ public final class IslandService extends Service implements IslandBus.Listener {
     public static final String ACTION_REFRESH = "com.sparky.island.REFRESH";
     public static final String ACTION_TEST = "com.sparky.island.TEST";
     public static final String ACTION_CALIBRATE = "com.sparky.island.CALIBRATE";
+    public static final String ACTION_TEST_EXPAND = "com.sparky.island.TEST_EXPAND";
     private static final String CHANNEL = "sparky_island";
     private static final long SNOOZE_MS = 10 * 60 * 1000L;
     private static final long MORPH_MS = 460L;
@@ -171,6 +172,16 @@ public final class IslandService extends Service implements IslandBus.Listener {
     private Runnable snoozeReturn;
     private Runnable autoCollapse;
     private Runnable toastReturn;
+    // Custom pill touch state. No GestureDetector: its single-tap
+    // confirmation waits for the double-tap timeout, which made tap-to-
+    // expand feel broken and turned a second tap into double-tap reply.
+    private long touchDownMs;
+    private float touchDownRawX, touchDownRawY;
+    private boolean touchDown;
+    private boolean longPressFired;
+    private boolean swipeFired;
+    private long lastTapUpMs;
+    private Runnable longPressTimer;
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -213,6 +224,28 @@ public final class IslandService extends Service implements IslandBus.Listener {
             refreshColours();
             updatePill();
             morphTo(state, false);
+        }
+        if (ACTION_TEST_EXPAND.equals(action)) {
+            // Explicit settings button: prove expand rendering directly,
+            // bypassing touch. Arrival behaviour is unchanged (pill first).
+            clearStaleFlags();
+            if (current != null && !IslandBus.isSuppressed(current)) {
+                expandCurrent();
+            } else {
+                long now = System.currentTimeMillis();
+                IslandBus.Item test = new IslandBus.Item("test-" + now, getPackageName(),
+                        "Sparky Island", "Bag by the door", "Leave in 5 minutes",
+                        Logic.Kind.MUSE, null, -1, 0);
+                test.postTime = now;
+                IslandBus.post(test, false);
+                handler.post(() -> {
+                    current = test;
+                    updatePill();
+                    expandCurrent();
+                });
+            }
+            handler.post(() -> IslandBus.setLastTapDebug(
+                    "Test Expand button -> EXPAND state=" + state));
         }
         if (ACTION_TEST.equals(action)) {
             // Single-shot: duplicate test intents while a test card is
@@ -286,6 +319,11 @@ public final class IslandService extends Service implements IslandBus.Listener {
 
     private void buildWindow() {
         root = new FrameLayout(this);
+        // Invisible 12dp touch ring around the island: the whole pill
+        // surface plus a margin is tappable, even at the screen edge /
+        // camera hole. Visual position is corrected in applyLayout().
+        int touchPad = dp(Logic.TOUCH_PAD_DP);
+        root.setPadding(touchPad, touchPad, touchPad, touchPad);
         root.setFocusableInTouchMode(true);
         root.setOnKeyListener((v, keyCode, event) -> {
             if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
@@ -308,6 +346,8 @@ public final class IslandService extends Service implements IslandBus.Listener {
                         islandRadiusPx);
             }
         });
+        island.setClickable(true);
+        island.setFocusable(false);
         island.setContentDescription("Sparky island. Tap to reveal, "
                 + "long-press to reply by voice, double-tap to type.");
         FrameLayout.LayoutParams islandLp = new FrameLayout.LayoutParams(dp(118), dp(36));
@@ -335,7 +375,11 @@ public final class IslandService extends Service implements IslandBus.Listener {
         params = new WindowManager.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                // Touchable on purpose: never FLAG_NOT_TOUCHABLE.
+                // NOT_TOUCH_MODAL lets touches outside the island window
+                // pass through to the app underneath.
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
@@ -388,8 +432,12 @@ public final class IslandService extends Service implements IslandBus.Listener {
         pill.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         pill.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         pill.setPadding(dp(4), dp(4), dp(8), dp(4));
+        // Whole pill surface is the tap target. Children never consume.
+        pill.setClickable(true);
+        pill.setFocusable(false);
         sparky = new SparkyView(this);
         sparky.setClickable(false);
+        sparky.setFocusable(false);
         pill.addView(sparky, new LinearLayout.LayoutParams(dp(28), dp(28)));
         pillLabel = label(13, TEXT);
         pillLabel.setTypeface(Typeface.DEFAULT_BOLD);
@@ -408,7 +456,11 @@ public final class IslandService extends Service implements IslandBus.Listener {
         labelLp.leftMargin = dp(6); // small gap immediately after avatar
         labelLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
         pill.addView(pillLabel, labelLp);
+        pillLabel.setClickable(false);
+        pillLabel.setFocusable(false);
         pillChip = label(11, AMBER);
+        pillChip.setClickable(false);
+        pillChip.setFocusable(false);
         pillChip.setTypeface(Typeface.DEFAULT_BOLD);
         pillChip.setSingleLine(true);
         pillChip.setPadding(dp(7), dp(2), dp(7), dp(2));
@@ -418,17 +470,23 @@ public final class IslandService extends Service implements IslandBus.Listener {
         chipLp.leftMargin = dp(6);
         pill.addView(pillChip, chipLp);
         pillEqualizer = new WaveformView(this);
+        pillEqualizer.setClickable(false);
+        pillEqualizer.setFocusable(false);
         pillEqualizer.setBars(4);
         LinearLayout.LayoutParams eqLp = new LinearLayout.LayoutParams(dp(26), dp(17));
         eqLp.leftMargin = dp(7);
         pill.addView(pillEqualizer, eqLp);
         pillMusicIcon = new ImageView(this);
+        pillMusicIcon.setClickable(false);
+        pillMusicIcon.setFocusable(false);
         pillMusicIcon.setImageResource(R.drawable.ic_music);
         pillMusicIcon.setColorFilter(EMERALD);
         LinearLayout.LayoutParams miLp = new LinearLayout.LayoutParams(dp(18), dp(18));
         miLp.leftMargin = dp(7);
         pill.addView(pillMusicIcon, miLp);
         breathingDot = new View(this);
+        breathingDot.setClickable(false);
+        breathingDot.setFocusable(false);
         breathingDot.setContentDescription("Sparky is on");
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
         dotLp.leftMargin = dp(6);
@@ -503,13 +561,13 @@ public final class IslandService extends Service implements IslandBus.Listener {
         float scale = prefs.sizePercent(displayBucket()) / 100f;
         int specW, specH;
         switch (s) {
-            case IDLE: specW = 118; specH = 38; break;
-            case MUSIC_PILL: specW = 248; specH = 40; break;
+            case IDLE: specW = 118; specH = 42; break;
+            case MUSIC_PILL: specW = 248; specH = 44; break;
             case EXPANDED: specW = 356; specH = 344; break;
             case VOICE: specW = 356; specH = 330; break;
             case MUSIC: specW = 356; specH = 230; break;
             case TOAST: specW = 214; specH = 42; break;
-            default: specW = 264; specH = 40; break; // reminder pill
+            default: specW = 264; specH = 44; break; // reminder pill
         }
         int widthDp = Math.round(specW * scale);
         if ((s == State.PILL || s == State.MUSIC_PILL) && pillLabel != null
@@ -665,8 +723,10 @@ public final class IslandService extends Service implements IslandBus.Listener {
         // Centre can reach a punch-hole near the edge; pill may extend
         // off-screen (FLAG_LAYOUT_NO_LIMITS), centre stays tappable.
         params.x = dp(Logic.clampOffsetX(prefs.offsetX(bucket), screenWDp));
-        params.y = dp(Logic.clampOffsetY(prefs.offsetY(bucket)))
-                + (wrapCamera() ? 0 : dp(40));
+        int visualTopDp = Logic.clampOffsetY(prefs.offsetY(bucket))
+                + (wrapCamera() ? 0 : 40);
+        // Window top sits one touch-ring above the visual island top.
+        params.y = dp(Logic.windowYForVisualTopDp(visualTopDp));
         int topPad = wrapCamera() ? dp(30) : dp(20);
         for (LinearLayout c : new LinearLayout[]{expandedContent, musicContent, voiceContent}) {
             if (c != null && c.getPaddingTop() != topPad) {
@@ -803,7 +863,8 @@ public final class IslandService extends Service implements IslandBus.Listener {
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
             int screenWDp = Math.round(dm.widthPixels / dm.density);
             int xDp = Logic.clampOffsetX(Math.round(params.x / dm.density), screenWDp);
-            int yDp = Logic.clampOffsetY(Math.round(params.y / dm.density)
+            int yDp = Logic.clampOffsetY(Logic.visualTopForWindowYDp(
+                    Math.round(params.y / dm.density))
                     - (wrapCamera() ? 0 : 40));
             Logic.DisplayBucket bucket = displayBucket();
             prefs.setLayout(bucket, xDp, yDp, prefs.sizePercent(bucket));
@@ -830,11 +891,13 @@ public final class IslandService extends Service implements IslandBus.Listener {
                 int xDp = Logic.clampOffsetX(Math.round(
                         (calibrateStartX + event.getRawX() - calibrateTouchX) / dm.density),
                         screenWDp);
-                int yDp = Logic.clampOffsetY(Math.round(
-                        (calibrateStartY + event.getRawY() - calibrateTouchY) / dm.density)
-                        - (wrapCamera() ? 0 : 40));
+                int visualTopDp = Logic.clampOffsetY(Logic.visualTopForWindowYDp(
+                        Math.round((calibrateStartY + event.getRawY()
+                                - calibrateTouchY) / dm.density))
+                        - (wrapCamera() ? 0 : 40))
+                        + (wrapCamera() ? 0 : 40);
                 params.x = dp(xDp);
-                params.y = dp(yDp) + (wrapCamera() ? 0 : dp(40));
+                params.y = dp(Logic.windowYForVisualTopDp(visualTopDp));
                 if (root.getParent() != null) wm.updateViewLayout(root, params);
                 return true;
             default:
@@ -842,57 +905,211 @@ public final class IslandService extends Service implements IslandBus.Listener {
         }
     }
 
-    // ---- Gestures (tap / long-press / double-tap / swipe preserved) ----
+    // ---- Gestures: immediate tap, long-press, double-tap, swipe ----
 
+    /**
+     * Custom touch handling for the whole island surface.
+     *
+     * Root cause of "won't let me expand it": GestureDetector
+     * onSingleTapConfirmed waits out the double-tap timeout before
+     * expanding, so the pill felt dead; tapping again inside that window
+     * was classified as double-tap (reply) and never expanded. Here a
+     * single tap expands immediately on finger-up, with pressed feedback
+     * on finger-down. A second quick tap then triggers the remapped
+     * double-tap reply action, long-press fires by timer while held, and
+     * swipe snoozes from pill states. Buttons inside the expanded card
+     * are clickable children and keep their own clicks; scrolling the
+     * card cancels the gesture instead of snoozing.
+     */
     private void attachGestures() {
-        GestureDetector detector = new GestureDetector(this,
-                new GestureDetector.SimpleOnGestureListener() {
-                    @Override public boolean onDown(MotionEvent e) {
-                        noteInteraction();
-                        return true;
-                    }
-                    @Override public boolean onSingleTapConfirmed(MotionEvent e) {
-                        if (state == State.TOAST) {
-                            cancelToastReturn();
-                            if (current != null) expandCurrent();
-                            return true;
-                        }
-                        if (isExpandedState() && !replyOpen) collapse();
-                        else if (!replyOpen) expandCurrent();
-                        return true;
-                    }
-                    @Override public boolean onDoubleTap(MotionEvent e) {
-                        if (!replyOpen) openReply(prefs.doubleTapAction());
-                        return true;
-                    }
-                    @Override public void onLongPress(MotionEvent e) {
-                        if (!replyOpen) openReply(prefs.longPressAction());
-                    }
-                    @Override public boolean onFling(MotionEvent e1, MotionEvent e2,
-                                                     float vx, float vy) {
-                        if (e1 == null || e2 == null || replyOpen) return false;
-                        float dx = e2.getX() - e1.getX(), dy = e2.getY() - e1.getY();
-                        if (Math.abs(dx) > dp(70) || dy < -dp(60)) { snooze(); return true; }
-                        if (dy > dp(60) && !isExpandedState()) { expandCurrent(); return true; }
-                        return false;
-                    }
-                });
-        View.OnTouchListener touch = (v, event) -> {
-            if (calibrateMode && v != pill) {
-                // Drag from card background; buttons still receive clicks
-                // because they are child views with their own listeners.
-                if (handleCalibrateTouch(event)) return true;
-            }
-            if (event.getAction() == MotionEvent.ACTION_DOWN) noteInteraction();
-            return detector.onTouchEvent(event);
-        };
+        View.OnTouchListener touch = (v, event) -> handleIslandTouch(v, event);
         pill.setOnTouchListener(touch);
         toastBox.setOnTouchListener(touch);
-        // Expanded/music: gestures on the content background (buttons and
-        // scrolling still work; a tap on empty card area collapses).
         expandedContent.setOnTouchListener(touch);
         musicContent.setOnTouchListener(touch);
         island.setOnTouchListener(touch);
+        // Root carries the invisible touch ring around the island.
+        root.setOnTouchListener(touch);
+    }
+
+    /** Stale flags must never block tap-to-expand. */
+    private void clearStaleFlags() {
+        if (replyOpen && state != State.VOICE) {
+            replyOpen = false;
+            stopRecognizer();
+            setWindowFocusable(false);
+        }
+        if (calibrateMode && state != State.EXPANDED) calibrateMode = false;
+    }
+
+    private void setPressedFeedback(boolean pressed) {
+        if (island == null) return;
+        island.animate().cancel();
+        island.animate()
+                .scaleX(pressed ? 0.97f : 1f)
+                .scaleY(pressed ? 0.97f : 1f)
+                .alpha(pressed ? 0.92f : 1f)
+                .setDuration(pressed ? 80 : 140)
+                .start();
+        int border = pressed ? accent()
+                : (state == State.VOICE
+                        ? Color.argb(150, Color.red(accent()),
+                                Color.green(accent()), Color.blue(accent()))
+                        : ISLAND_BORDER);
+        islandBg.setStroke(Math.max(1, dp(pressed ? 2 : 1) / (pressed ? 1 : 2)), border);
+    }
+
+    private void recordTap(String decision, float dxDp, float dyDp, long durationMs) {
+        IslandBus.setLastTapDebug(decision + " state=" + state
+                + " kind=" + (current == null ? "none" : current.kind)
+                + " dx=" + Math.round(dxDp) + "dp dy=" + Math.round(dyDp)
+                + "dp dur=" + durationMs + "ms replyOpen=" + replyOpen
+                + " calibrate=" + calibrateMode);
+    }
+
+    private boolean handleIslandTouch(View v, MotionEvent event) {
+        clearStaleFlags();
+        float density = getResources().getDisplayMetrics().density;
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                noteInteraction();
+                touchDown = true;
+                longPressFired = false;
+                swipeFired = false;
+                touchDownMs = event.getEventTime();
+                touchDownRawX = event.getRawX();
+                touchDownRawY = event.getRawY();
+                if (calibrateMode && v != pill) {
+                    handleCalibrateTouch(event);
+                    recordTap("CALIBRATE_DOWN", 0, 0, 0);
+                    return true;
+                }
+                if (replyOpen && state == State.VOICE) {
+                    recordTap("IGNORED_REPLY_OPEN", 0, 0, 0);
+                    return true;
+                }
+                setPressedFeedback(true);
+                if (longPressTimer != null) handler.removeCallbacks(longPressTimer);
+                longPressTimer = () -> {
+                    if (!touchDown || longPressFired || swipeFired) return;
+                    if (replyOpen && state == State.VOICE) return;
+                    longPressFired = true;
+                    setPressedFeedback(false);
+                    island.performHapticFeedback(
+                            HapticFeedbackConstants.LONG_PRESS);
+                    recordTap("LONG_PRESS -> " + prefs.longPressAction(),
+                            0, 0, Logic.LONG_PRESS_MS);
+                    openReply(prefs.longPressAction());
+                };
+                handler.postDelayed(longPressTimer, Logic.LONG_PRESS_MS);
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                if (!touchDown) return true;
+                float dxDp = (event.getRawX() - touchDownRawX) / density;
+                float dyDp = (event.getRawY() - touchDownRawY) / density;
+                if (calibrateMode && v != pill) {
+                    handleCalibrateTouch(event);
+                    return true;
+                }
+                if (Math.hypot(dxDp, dyDp) > Logic.TAP_SLOP_DP) {
+                    if (longPressTimer != null) {
+                        handler.removeCallbacks(longPressTimer);
+                    }
+                    setPressedFeedback(false);
+                }
+                // Swipe only from pill/toast/idle: never while scrolling
+                // or interacting with the expanded card.
+                if (!swipeFired && !longPressFired && !isExpandedState()
+                        && !(replyOpen && state == State.VOICE)) {
+                    Logic.TapGesture swipe = Logic.swipeGesture(dxDp, dyDp);
+                    if (swipe == Logic.TapGesture.SWIPE_SNOOZE) {
+                        swipeFired = true;
+                        recordTap("SWIPE_SNOOZE", dxDp, dyDp,
+                                event.getEventTime() - touchDownMs);
+                        snooze();
+                    } else if (swipe == Logic.TapGesture.SWIPE_EXPAND) {
+                        swipeFired = true;
+                        recordTap("SWIPE_EXPAND", dxDp, dyDp,
+                                event.getEventTime() - touchDownMs);
+                        expandCurrent();
+                    }
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_UP: {
+                if (longPressTimer != null) handler.removeCallbacks(longPressTimer);
+                setPressedFeedback(false);
+                float dxDp = (event.getRawX() - touchDownRawX) / density;
+                float dyDp = (event.getRawY() - touchDownRawY) / density;
+                long duration = event.getEventTime() - touchDownMs;
+                boolean wasDown = touchDown;
+                touchDown = false;
+                if (!wasDown) return true;
+                if (calibrateMode && v != pill) {
+                    handleCalibrateTouch(event);
+                    recordTap("DRAG_CALIBRATE", dxDp, dyDp, duration);
+                    return true;
+                }
+                if (replyOpen && state == State.VOICE) {
+                    recordTap("IGNORED_REPLY_OPEN", dxDp, dyDp, duration);
+                    return true;
+                }
+                Logic.TapGesture gesture = Logic.gestureOnUp(touchDownMs,
+                        event.getEventTime(), dxDp, dyDp, lastTapUpMs,
+                        false, longPressFired, swipeFired);
+                switch (gesture) {
+                    case SINGLE_TAP:
+                        lastTapUpMs = event.getEventTime();
+                        if (state == State.TOAST) {
+                            cancelToastReturn();
+                            recordTap("SINGLE_TAP -> EXPAND (toast)",
+                                    dxDp, dyDp, duration);
+                            if (current != null) expandCurrent();
+                            else showToast("No new notifications",
+                                    R.drawable.ic_check, State.IDLE);
+                        } else if (isExpandedState()) {
+                            recordTap("SINGLE_TAP -> COLLAPSE",
+                                    dxDp, dyDp, duration);
+                            collapse();
+                        } else {
+                            recordTap("SINGLE_TAP -> EXPAND",
+                                    dxDp, dyDp, duration);
+                            expandCurrent();
+                        }
+                        break;
+                    case DOUBLE_TAP:
+                        lastTapUpMs = 0;
+                        recordTap("DOUBLE_TAP -> " + prefs.doubleTapAction(),
+                                dxDp, dyDp, duration);
+                        openReply(prefs.doubleTapAction());
+                        break;
+                    case SWIPE_SNOOZE:
+                        if (!isExpandedState()) {
+                            recordTap("SWIPE_SNOOZE", dxDp, dyDp, duration);
+                            snooze();
+                        } else {
+                            recordTap("SWIPE_IGNORED_EXPANDED",
+                                    dxDp, dyDp, duration);
+                        }
+                        break;
+                    case SWIPE_EXPAND:
+                        recordTap("SWIPE_EXPAND", dxDp, dyDp, duration);
+                        if (!isExpandedState()) expandCurrent();
+                        break;
+                    default:
+                        recordTap("NONE (" + gesture + ")", dxDp, dyDp, duration);
+                        break;
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_CANCEL:
+            default:
+                if (longPressTimer != null) handler.removeCallbacks(longPressTimer);
+                touchDown = false;
+                setPressedFeedback(false);
+                return true;
+        }
     }
 
     private void expandCurrent() {

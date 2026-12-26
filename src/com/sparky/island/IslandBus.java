@@ -63,6 +63,7 @@ public final class IslandBus {
     private static Listener listener;
     private static volatile String lastDebug = "";
     private static volatile boolean lastDebugExternal;
+    private static volatile String lastTapDebug = "";
 
     public static synchronized void setListener(Listener l) { listener = l; }
 
@@ -162,5 +163,13 @@ public final class IslandBus {
         lastDebugExternal = external;
     }
     public static String lastDebug() { return lastDebug; }
-    public static void clearLastDebug() { lastDebug = ""; lastDebugExternal = false; }
+    public static void clearLastDebug() {
+        lastDebug = ""; lastDebugExternal = false; lastTapDebug = "";
+    }
+
+    /** Last pill touch decision, for tap-to-expand diagnosis. No message text. */
+    public static void setLastTapDebug(String debug) {
+        if (debug != null) lastTapDebug = debug;
+    }
+    public static String lastTapDebug() { return lastTapDebug; }
 }

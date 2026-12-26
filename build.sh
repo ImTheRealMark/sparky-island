@@ -56,7 +56,7 @@ java -cp build/test-classes LogicTest
 aapt2 compile --dir res -o build/compiled/res.zip
 aapt2 link -o build/unsigned.apk -I "$ANDROID_JAR" \
   --manifest AndroidManifest.xml --java build/gen build/compiled/res.zip \
-  --min-sdk-version 26 --target-sdk-version 35 --version-code 9 --version-name 1.8
+  --min-sdk-version 26 --target-sdk-version 35 --version-code 10 --version-name 1.9
 
 javac -encoding UTF-8 -source 17 -target 17 \
   -classpath "$ANDROID_JAR" \

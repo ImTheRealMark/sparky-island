@@ -197,6 +197,49 @@ public final class LogicTest {
         check(Logic.clampOffsetX(260, 900) == 260, "clamp x inner range");
         check(Logic.clampOffsetY(-5) == 0 && Logic.clampOffsetY(999) == 240, "clamp y range");
         check(Logic.clampSizePercent(10) == 70 && Logic.clampSizePercent(999) == 140, "clamp size");
+
+        // Pill tap expand: single tap fires immediately on finger-up,
+        // never waits for double-tap confirmation.
+        check(Logic.gestureOnUp(1000, 1120, 2, 1, 0, false, false, false)
+                == Logic.TapGesture.SINGLE_TAP, "single tap expand immediate");
+        check(Logic.gestureOnUp(1000, 1399, 0, 0, 0, false, false, false)
+                == Logic.TapGesture.SINGLE_TAP, "slow tap still single");
+        check(Logic.gestureOnUp(1000, 1500, 0, 0, 0, false, false, false)
+                == Logic.TapGesture.NONE, "held press is not tap on release");
+        check(Logic.gestureOnUp(1000, 1120, 40, 0, 0, false, false, false)
+                == Logic.TapGesture.NONE, "drag beyond slop is not tap");
+        // First tap expands; second quick tap is double-tap reply action.
+        check(Logic.gestureOnUp(1300, 1420, 1, 1, 1120, false, false, false)
+                == Logic.TapGesture.DOUBLE_TAP, "second quick tap double");
+        check(Logic.gestureOnUp(2000, 2120, 1, 1, 1120, false, false, false)
+                == Logic.TapGesture.SINGLE_TAP, "later tap single again");
+        check(Logic.isDoubleTap(1120, 1470) && !Logic.isDoubleTap(1120, 1471),
+                "double tap window edge");
+        // Long-press by timer suppresses tap on release.
+        check(Logic.longPressDue(1000, 1450, 3, 2), "long press due");
+        check(!Logic.longPressDue(1000, 1449, 0, 0), "long press not early");
+        check(!Logic.longPressDue(1000, 1600, 40, 0), "long press cancelled by move");
+        check(Logic.gestureOnUp(1000, 1600, 0, 0, 0, false, true, false)
+                == Logic.TapGesture.NONE, "long press fired suppresses tap");
+        // Swipe snooze / swipe down expand.
+        check(Logic.swipeGesture(90, 0) == Logic.TapGesture.SWIPE_SNOOZE, "swipe right snooze");
+        check(Logic.swipeGesture(-90, 0) == Logic.TapGesture.SWIPE_SNOOZE, "swipe left snooze");
+        check(Logic.swipeGesture(0, -80) == Logic.TapGesture.SWIPE_SNOOZE, "swipe up snooze");
+        check(Logic.swipeGesture(0, 80) == Logic.TapGesture.SWIPE_EXPAND, "swipe down expand");
+        check(Logic.gestureOnUp(1000, 1200, 90, 0, 0, false, false, false)
+                == Logic.TapGesture.SWIPE_SNOOZE, "swipe on up snoozes");
+        check(Logic.gestureOnUp(1000, 1200, 90, 0, 0, false, false, true)
+                == Logic.TapGesture.NONE, "swipe already fired once");
+        // Drag calibration only in calibration mode.
+        check(Logic.gestureOnUp(1000, 1800, 120, 40, 0, true, false, false)
+                == Logic.TapGesture.DRAG_CALIBRATE, "drag calibrates in calibration");
+        check(Logic.gestureOnUp(1000, 1800, 120, 40, 0, false, false, false)
+                != Logic.TapGesture.DRAG_CALIBRATE, "no drag calibration outside mode");
+        // Touch ring position maths: visual island stays where calibrated.
+        check(Logic.windowYForVisualTopDp(0) == -12, "touch ring window above visual");
+        check(Logic.visualTopForWindowYDp(-12) == 0, "touch ring visual restored");
+        check(Logic.visualTopForWindowYDp(Logic.windowYForVisualTopDp(40)) == 40,
+                "touch ring round trip");
         System.out.println("LogicTest: " + passed + " passed");
     }
 }

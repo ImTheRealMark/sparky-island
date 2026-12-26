@@ -42,6 +42,76 @@ public final class Logic {
     public static final boolean DEFAULT_AUTO_COLLAPSE = false;
     public static long autoCollapseMs(boolean ignoredLegacySetting) { return 0L; }
 
+    // ---- Pill touch gestures (pure, unit tested) ----
+
+    /**
+     * Single tap must expand immediately on finger-up. It must never wait
+     * for double-tap confirmation: that delay made the pill feel broken,
+     * and a second impatient tap was then classified as double-tap reply
+     * instead of expand. Double-tap is therefore recognised after the
+     * first tap has already expanded: tap, tap quickly = expand, then the
+     * remapped double-tap reply action.
+     */
+    public enum TapGesture { NONE, SINGLE_TAP, DOUBLE_TAP, LONG_PRESS,
+        SWIPE_SNOOZE, SWIPE_EXPAND, DRAG_CALIBRATE }
+
+    public static final long TAP_MAX_MS = 400L;
+    public static final long DOUBLE_TAP_WINDOW_MS = 350L;
+    public static final long LONG_PRESS_MS = 450L;
+    public static final float TAP_SLOP_DP = 18f;
+    /** Invisible touch ring around the island window, each side. */
+    public static final int TOUCH_PAD_DP = 12;
+
+    public static boolean isTap(long durationMs, float dxDp, float dyDp) {
+        return durationMs >= 0 && durationMs <= TAP_MAX_MS
+                && Math.hypot(dxDp, dyDp) <= TAP_SLOP_DP;
+    }
+
+    public static boolean isDoubleTap(long previousTapUpMs, long downMs) {
+        long gap = downMs - previousTapUpMs;
+        return previousTapUpMs > 0 && gap >= 0 && gap <= DOUBLE_TAP_WINDOW_MS;
+    }
+
+    public static boolean longPressDue(long downMs, long nowMs,
+            float dxDp, float dyDp) {
+        return nowMs - downMs >= LONG_PRESS_MS
+                && Math.hypot(dxDp, dyDp) <= TAP_SLOP_DP;
+    }
+
+    /** Swipe away snoozes; swipe down expands. Pill states only in service. */
+    public static TapGesture swipeGesture(float dxDp, float dyDp) {
+        if (Math.abs(dxDp) > 70f || dyDp < -60f) return TapGesture.SWIPE_SNOOZE;
+        if (dyDp > 60f) return TapGesture.SWIPE_EXPAND;
+        return TapGesture.NONE;
+    }
+
+    /**
+     * Gesture decided on finger-up. Calibration drag exists only in
+     * calibration mode; outside it the same movement is a swipe or nothing,
+     * never a drag. Long-press is fired by timer while finger is down and
+     * suppresses the tap on release.
+     */
+    public static TapGesture gestureOnUp(long downMs, long upMs,
+            float dxDp, float dyDp, long previousTapUpMs,
+            boolean calibrateMode, boolean longPressFired, boolean swipeFired) {
+        if (calibrateMode) return TapGesture.DRAG_CALIBRATE;
+        if (longPressFired || swipeFired) return TapGesture.NONE;
+        TapGesture swipe = swipeGesture(dxDp, dyDp);
+        if (swipe != TapGesture.NONE) return swipe;
+        if (!isTap(upMs - downMs, dxDp, dyDp)) return TapGesture.NONE;
+        return isDoubleTap(previousTapUpMs, downMs)
+                ? TapGesture.DOUBLE_TAP : TapGesture.SINGLE_TAP;
+    }
+
+    /** Window top for a desired visual island top, given the touch ring. */
+    public static int windowYForVisualTopDp(int visualTopDp) {
+        return visualTopDp - TOUCH_PAD_DP;
+    }
+
+    public static int visualTopForWindowYDp(int windowYDp) {
+        return windowYDp + TOUCH_PAD_DP;
+    }
+
     /** Remap rule: long-press and double-tap always hold opposite actions. */
     public static GestureAction other(GestureAction a) {
         return a == GestureAction.VOICE ? GestureAction.KEYBOARD : GestureAction.VOICE;

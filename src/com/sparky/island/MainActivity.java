@@ -258,7 +258,7 @@ public final class MainActivity extends Activity {
 
         TextView replyNote = body("Notifications arrive as a pill and do not auto-expand. "
                 + "Tap the pill to open the popup; once open it stays open until you act. "
-                + "Test Reminder also starts as a pill. Reply works from the overlay over other apps: expand "
+                + "Test Reminder also starts as a pill; one tap expands it straight away. Reply works from the overlay over other apps: expand "
                 + "the card and tap Voice reply or Type reply. Message apps that offer a "
                 + "direct reply send straight away. Muse has no direct send button for "
                 + "other apps, so that button says Open Muse to send, and you press send "
@@ -862,7 +862,7 @@ public final class MainActivity extends Activity {
         content.addView(sectionHeading("Gestures and voice", null, false));
         LinearLayout card = card();
         boolean longVoice = prefs.longPressAction() == Logic.GestureAction.VOICE;
-        TextView map = body("Tap: reveal / collapse\n"
+        TextView map = body("Tap pill: expand immediately / tap card: collapse\n"
                 + "Swipe away: snooze 10 minutes\n"
                 + "Long-press: " + (longVoice ? "voice" : "keyboard") + "\n"
                 + "Double-tap: " + (longVoice ? "keyboard" : "voice"));
@@ -1136,6 +1136,22 @@ public final class MainActivity extends Activity {
             debugView.setText(debugText());
         }), weighted(1f));
         card.addView(row);
+        Button testExpand = quietPill("Test Expand", R.drawable.ic_chevron_up, v -> {
+            if (!overlayGranted()) {
+                toast("Allow display over other apps first");
+                return;
+            }
+            prefs.setIslandEnabled(true);
+            startIsland(IslandService.ACTION_TEST_EXPAND);
+            refreshHero(true);
+            syncMaster(true);
+            toast("Expanding popup. Tap pill once to collapse, again to expand.");
+        });
+        LinearLayout.LayoutParams teLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        teLp.topMargin = dp(10);
+        testExpand.setLayoutParams(teLp);
+        card.addView(testExpand);
         content.addView(card);
     }
 
@@ -1210,9 +1226,12 @@ public final class MainActivity extends Activity {
 
     private String debugText() {
         String d = IslandBus.lastDebug();
-        return d == null || d.isEmpty()
+        String tap = IslandBus.lastTapDebug();
+        String base = d == null || d.isEmpty()
                 ? "No notification captured yet. Trigger a Muse message, then tap Refresh."
                 : d;
+        return base + "\n\nLast pill tap: "
+                + (tap == null || tap.isEmpty() ? "none yet" : tap);
     }
 
     private void toast(String text) {
